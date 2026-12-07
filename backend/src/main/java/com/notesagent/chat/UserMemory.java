@@ -264,19 +264,24 @@ public class UserMemory {
             if ("tendency".equals(kind)) recordInference(owner, message, today, content, evidence, signal.path("inference"));
             return;
         }
-        String state = signal.path("explicit").asBoolean() ? "confirmed" : "candidate";
+        boolean recent = "recent".equals(kind);
+        boolean selfReport = recent && "self_statement".equals(signal.path("basis").asText());
+        String state = selfReport || signal.path("explicit").asBoolean() ? "confirmed" : "candidate";
         db.inTenant(owner, sql -> sql.update("""
                 insert into app.user_memory as m
-                    (id,owner_id,kind,content,state,observed_on,source_message_id,evidence,supporting_messages)
-                values (?,?,?,?,?,?,?,?,array[cast(? as uuid)])
+                    (id,owner_id,kind,content,state,observed_on,source_message_id,evidence,supporting_messages,expires_on)
+                values (?,?,?,?,?,?,?,?,array[cast(? as uuid)],?)
                 on conflict (owner_id, kind, lower(content))
                     where source_message_id is not null and profile_topic is null do update set
                     supporting_messages = case when cardinality(m.supporting_messages) < 2
                           then array_append(m.supporting_messages, excluded.source_message_id) else m.supporting_messages end,
-                    state = excluded.state, observed_on = excluded.observed_on,
+                    state = excluded.state, observed_on = excluded.observed_on, expires_on = excluded.expires_on,
                     source_message_id = excluded.source_message_id, evidence = excluded.evidence, updated_at = now()
-                where m.state = 'candidate' and not (excluded.source_message_id = any(m.supporting_messages))
-                """, UUID.randomUUID(), owner, kind, content, state, today, message, evidence, message));
+                where (m.state = 'candidate' or (m.kind = 'recent' and m.state = 'confirmed'
+                    and excluded.state = 'confirmed' and excluded.observed_on >= m.observed_on))
+                    and excluded.source_message_id <> m.source_message_id
+                    and not (excluded.source_message_id = any(m.supporting_messages))
+                """, UUID.randomUUID(), owner, kind, content, state, today, message, evidence, message, recent ? today.plusDays(6) : null));
     }
 
     private void recordInference(UUID owner, UUID message, LocalDate today, String content, String evidence, JsonNode signal) {

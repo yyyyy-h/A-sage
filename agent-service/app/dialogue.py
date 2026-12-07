@@ -127,6 +127,7 @@ class ProfileInference(BaseModel):
 
 
 class MemorySignal(BaseModel):
+    basis: Literal["self_statement", "contextual_pattern", "contextual_clue"] | None = None
     kind: Literal["preference", "constraint", "interest", "tendency", "recent"]
     content: str = Field(min_length=1, max_length=500)
     evidence: str = Field(min_length=2, max_length=240)
@@ -401,7 +402,9 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
             try:
                 signal = MemorySignal.model_validate(candidate)
                 basis = "contextual_pattern" if signal.inference else "self_statement"
-                if candidate.get("basis") == basis and signal.grounded(request):
+                recent_clue = (signal.kind == "recent" and signal.basis == "contextual_clue"
+                               and not signal.explicit and signal.inference is None)
+                if (signal.basis == basis or recent_clue) and signal.grounded(request):
                     payload["memorySignal"] = signal
             except ValueError:
                 pass

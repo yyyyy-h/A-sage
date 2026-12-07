@@ -180,6 +180,29 @@ class ConversationTest {
     }
 
     @Test
+    void dialogueRecentSelfReportIsUsableButIndirectClueNeedsConfirmation() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        UUID conversation = UUID.fromString(createConversation(token));
+        var today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        for (String basis : java.util.List.of("self_statement", "contextual_clue")) {
+            UUID message = UUID.randomUUID();
+            String text = basis.equals("self_statement") ? "我现在很痛苦" : "书摊开了好久，一页也没翻";
+            conversations.appendMessage(owner, conversation, message, "you", text, null);
+            var signal = objectMapper.createObjectNode().put("kind", "recent").put("content", text)
+                    .put("basis", basis).put("evidence", text).put("explicit", false);
+            userMemory.recordSignal(owner, message, text, today, signal);
+            userMemory.recordSignal(owner, message, text, today, signal);
+        }
+        assertThat(userMemory.confirmedRecent(owner, today)).extracting(UserMemory.Entry::content)
+                .containsExactly("我现在很痛苦");
+        assertThat(userMemory.confirmedRecent(owner, today.plusDays(7))).isEmpty();
+        mvc.perform(get("/api/user-memory").header("Authorization", "Bearer " + token))
+                .andExpect(jsonPath("$.entries.length()").value(2))
+                .andExpect(jsonPath("$.entries[?(@.state == 'candidate')]").isNotEmpty());
+    }
+
+    @Test
     void inferredProfileFromOneConversationRequiresGroundingAndConfirmation() throws Exception {
         UUID owner = UUID.randomUUID();
         String token = login(owner);
