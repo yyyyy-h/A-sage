@@ -102,8 +102,6 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
                  library_capability: str | None = None, model_provider: DeepSeekProvider | None = None) -> DialogueResult:
     harness = None
     try:
-        req = req.model_copy(update={"profileEvidence": profile_graph.related_evidence(
-            owner, [*req.userMemory, *req.recentStatus])})
         provider = model_provider if model_provider is not None else DeepSeekProvider.from_env()
         settings = req.nodeModel
         node_provider = None
@@ -113,6 +111,11 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
                 thinking=settings.thinking, temperature=settings.temperature, reasoning_effort=settings.reasoningEffort,
             )
         harness = Harness(provider, req.requestId, on_stage, node_provider=node_provider, on_preview=on_preview, on_reasoning=on_reasoning)
+        if req.profilePool:
+            from .profile_recall import select_profile
+            req = select_profile(req, harness)
+        req = req.model_copy(update={"profileEvidence": profile_graph.related_evidence(
+            owner, [item for item in [*req.userMemory, *req.recentStatus] if not item.get("preliminary")])})
         state = None
         state_trace = {}
         state_read_failed = False

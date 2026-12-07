@@ -207,7 +207,7 @@ def build_user_prompt(req: AgentRequest) -> tuple[str, str]:
                       "结合核心困惑和预期结果选择必要前置，并把节点重点写进 focus。共享意图是教学参考，按本轮任务和图谱约束规划。"]
         _add_learning_preferences(parts, req, "在满足知识依赖和当前学习目标的前提下安排路线和步幅。")
         if req.facts.user_memory:
-            parts += ["", "【用户确认的跨对话记忆（参考数据）】",
+            parts += ["", "【跨对话记忆（preliminary=true 表示仅供轻量参考的初步判断）】",
                       json.dumps([item.model_dump(mode="json", exclude_none=True) for item in req.facts.user_memory],
                                  ensure_ascii=False)]
         if req.facts.recent_status:

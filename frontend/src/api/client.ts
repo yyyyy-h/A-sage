@@ -814,7 +814,7 @@ export type MemoryEntry = MemoryInput & {
   sourceMessageId: string | null; conversationId: string | null; evidence: string | null;
   expiresOn?: string | null; automatic?: boolean; superseded?: boolean;
   profileTopic?: string | null;
-  profileSources?: { messageId: string; conversationId: string; createdAt: string; quote: string }[] | null;
+  profileSources?: { messageId: string; conversationId: string; createdAt: string; precedingReply?: string | null; quote: string }[] | null;
 };
 export type UserMemorySettings = { entries: MemoryEntry[]; notebookIds: string[]; automaticNotebookIds?: string[] };
 export const getUserMemory = () => api<UserMemorySettings>('/api/user-memory');

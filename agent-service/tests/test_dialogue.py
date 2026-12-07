@@ -360,3 +360,31 @@ def test_node_receives_long_history_by_token_budget(monkeypatch):
         next_turn = recent[-len(history) - 1]
         assert 64 <= remaining < 64 + context_budget.turn_tokens(next_turn)
         assert invocation.context["history_truncated"]
+
+
+def test_parallel_observations_and_scoped_correction():
+    previous = uuid4()
+    current = "其实是在等新版材料，我今天能集中精神。需要上线才看回滚方案。"
+    req = DialogueRequest(text=current, recentStatus=[{"memoryId": str(previous), "preliminary": True, "kind": "recent"}])
+    status = {"kind": "recent", "basis": "self_statement", "content": "今天能集中精神",
+              "evidence": "我今天能集中精神", "revises": str(previous)}
+    tendency = {"kind": "tendency", "basis": "contextual_pattern", "content": "上线时关注回滚方案",
+                "evidence": "需要上线才看回滚方案", "inference": {"topic": "上线选择"}}
+    signals = [status, tendency, {**status, "evidence": "不存在的引文"}, {**status, "revises": str(uuid4())}]
+    req.sourceMessageId = uuid4()
+    model = Model([json.dumps({**json.loads(reply()), "memorySignals": signals})])
+    observations = respond(req, model).memorySignals
+    assert [s.kind for s in observations] == ["recent", "tendency"]
+    assert observations[0].revises == previous
+
+
+def test_profile_recall_considers_older_entries_and_allows_no_match():
+    from app.profile_recall import select_profile
+    pool = [{"kind": "interest", "content": f"兴趣{i}"} for i in range(48)]
+    relevant = {"kind": "tendency", "content": "重要变更前会保留恢复原状的办法", "preliminary": True}
+    req = DialogueRequest(text="上线前该准备什么？", profilePool=[*pool, relevant])
+    model = Model(['{"matches":[]}', '{"matches":[{"index":0,"score":3}]}'])
+    result = select_profile(req, Harness(model))
+    assert result.userMemory == [relevant]
+    model = Model(['{"matches":[]}', '{"matches":[]}'])
+    assert select_profile(req, Harness(model)).userMemory == []

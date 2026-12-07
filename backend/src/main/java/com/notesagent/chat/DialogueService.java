@@ -177,8 +177,8 @@ public class DialogueService {
         body.put("timeZone", zone.getId());
         var today = java.time.LocalDate.now(zone);
         body.put("localDate", today.toString());
-        body.put("userMemory", userMemory.confirmed(owner).stream().map(UserMemory::graphEntry).toList());
-        body.put("recentStatus", userMemory.nodeRecentContext(owner, today));
+        var relevantMemory = userMemory.relevant(owner, today, text + " " + messages.stream().filter(m -> "agent".equals(m.role())).reduce((a,b) -> b).map(m -> m.content().substring(0, Math.min(240, m.content().length()))).orElse(""));
+        userMemory.addNodeContext(body, relevantMemory);
         body.put("personalNotesAvailable", userMemory.hasPersonalNotebooks(owner)
                 || !userMemory.confirmedRecent(owner, today).isEmpty());
         if (studyNode != null) {
@@ -322,7 +322,7 @@ public class DialogueService {
                     result.put("studyHandoffId", requestId.toString());
                     learningEvidence.record(owner, conversation, sourceMessageId, text,
                             LearningPreferenceEvidence.Signal.read(response.path("preferenceSignal")));
-                    userMemory.recordSignal(owner, sourceMessageId, text, today, response.path("memorySignal"));
+                    userMemory.recordReplySignals(owner, sourceMessageId, text, today, response);
                 }
                 return result;
             }
@@ -368,7 +368,7 @@ public class DialogueService {
             }
             if (currentTerm == null) learningEvidence.record(owner, conversation, sourceMessageId, text,
                     LearningPreferenceEvidence.Signal.read(response.path("preferenceSignal")));
-            userMemory.recordSignal(owner, sourceMessageId, text, today, response.path("memorySignal"));
+            userMemory.recordReplySignals(owner, sourceMessageId, text, today, response);
         } else if (currentTerm != null) {
             studyMeta.set(finishStudyAnswer(owner, null, null, text, response, studyNode, toolTrace));
         }

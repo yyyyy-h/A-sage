@@ -131,6 +131,7 @@ class PlanningEvidence(BaseModel):
 
 
 class UserMemoryFact(BaseModel):
+    preliminary: bool = False
     kind: Literal["preference", "constraint", "interest", "tendency", "recent"]
     content: str = Field(min_length=1, max_length=500)
     observedOn: str

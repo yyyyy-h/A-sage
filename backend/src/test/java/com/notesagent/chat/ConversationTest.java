@@ -196,10 +196,51 @@ class ConversationTest {
         }
         assertThat(userMemory.confirmedRecent(owner, today)).extracting(UserMemory.Entry::content)
                 .containsExactly("我现在很痛苦");
+        var clue = userMemory.relevant(owner, today, "读书").stream().filter(e -> "candidate".equals(e.state())).findFirst().orElseThrow();
+        assertThat(UserMemory.graphEntry(clue)).containsEntry("preliminary", true);
+        String correction = "是在等新版材料，今天能集中精神";
+        var correctionId = UUID.randomUUID();
+        conversations.appendMessage(owner, conversation, correctionId, "you", correction, null);
+        var corrected = objectMapper.createObjectNode().put("kind", "recent").put("basis", "self_statement")
+                .put("evidence", correction).put("content", correction).put("revises", clue.id().toString());
+        userMemory.recordSignal(owner, correctionId, correction, today, corrected);
+        assertThat(userMemory.relevant(owner, today, "学习")).extracting(UserMemory.Entry::content)
+                .contains(correction).doesNotContain(clue.content());
         assertThat(userMemory.confirmedRecent(owner, today.plusDays(7))).isEmpty();
         mvc.perform(get("/api/user-memory").header("Authorization", "Bearer " + token))
                 .andExpect(jsonPath("$.entries.length()").value(2))
-                .andExpect(jsonPath("$.entries[?(@.state == 'candidate')]").isNotEmpty());
+                .andExpect(jsonPath("$.entries[?(@.state == 'candidate')]").isEmpty());
+    }
+
+    @Test
+    void inferredTendencyCombinesIndependentRepliesAndRespectsRemoval() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        var today = java.time.LocalDate.now();
+        UUID first = UUID.fromString(createConversation(token));
+        UUID second = UUID.fromString(createConversation(token));
+        var signal = objectMapper.createObjectNode().put("kind", "tendency").put("basis", "contextual_pattern");
+        signal.putObject("inference").put("topic", "发布回退").putArray("supporting");
+        String[] replies = {"我要先保留旧版本", "只是工作部署时需要回滚", "部署先保留旧版"};
+        UUID id = null;
+        for (int i = 0; i < replies.length; i++) {
+            UUID conversation = i == 0 ? first : second;
+            conversations.appendMessage(owner, conversation, UUID.randomUUID(), "agent", "直接部署还是准备回滚？", null);
+            UUID message = UUID.randomUUID();
+            conversations.appendMessage(owner, conversation, message, "you", replies[i], null);
+            userMemory.recordSignal(owner, message, replies[i], today, signal.put("evidence", replies[i]).put("content", replies[i]));
+            var ranked = userMemory.relevant(owner, today, "发布");
+            if (i == 0) id = ranked.getFirst().id();
+            if (i == 1) {
+                var entry = ranked.getFirst();
+                assertThat(entry.id()).isEqualTo(id);
+                assertThat(entry.content()).isEqualTo(replies[1]);
+                assertThat(UserMemory.graphEntry(entry)).containsEntry("evidenceConversationCount", 2);
+                assertThat(entry.profileSources().size()).isEqualTo(2);
+                userMemory.remove(owner, id);
+            }
+            if (i == 2) assertThat(ranked).isEmpty();
+        }
     }
 
     @Test

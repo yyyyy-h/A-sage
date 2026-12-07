@@ -49,7 +49,11 @@ public class UserMemory {
             left join lateral (
                 select count(*) > 0 and count(*) = jsonb_array_length(m.profile_evidence) as has_all_quotes,
                     jsonb_agg(jsonb_build_object('messageId', source.id, 'conversationId', source.conversation_id,
-                        'createdAt', source.created_at, 'quote', item.value->>'quote') order by item.ordinality) as quotes
+                        'createdAt', source.created_at, 'quote', item.value->>'quote',
+                        'precedingReply', (select case when previous.role='agent' then left(previous.content,400) end from app.conversation_messages previous
+                            where previous.owner_id=source.owner_id and previous.conversation_id=source.conversation_id
+                                and (previous.created_at, previous.id)<(source.created_at, source.id)
+                            order by previous.created_at desc, previous.id desc limit 1)) order by item.ordinality) as quotes
                 from jsonb_array_elements(m.profile_evidence) with ordinality as item(value, ordinality)
                 join app.conversation_messages source on source.id = cast(item.value->>'messageId' as uuid)
                     and source.owner_id = m.owner_id and source.role = 'you'
@@ -68,10 +72,37 @@ public class UserMemory {
 
     private final TenantAwareJdbc db;
     private final ObjectMapper mapper;
+    private final ProfileRecall recall;
 
-    public UserMemory(TenantAwareJdbc db, ObjectMapper mapper) {
+    public UserMemory(TenantAwareJdbc db, ObjectMapper mapper, ProfileRecall recall) {
         this.db = db;
         this.mapper = mapper;
+        this.recall = recall;
+    }
+
+    public List<Entry> relevant(UUID owner, LocalDate today, String question) {
+        return recall.rank(owner, question, available(owner, today));
+    }
+
+    public void addNodeContext(Map<String, Object> body, List<Entry> ranked) {
+        var stable = ranked.stream().filter(e -> !"recent".equals(e.kind())).toList();
+        var recent = ranked.stream().filter(e -> "recent".equals(e.kind())).toList();
+        body.put("userMemory", stable.stream().limit(40).map(UserMemory::graphEntry).toList());
+        body.put("recentStatus", recent.stream().limit(8).map(UserMemory::graphEntry).toList());
+        if (stable.size() > 40 || recent.size() > 8) {
+            body.put("profilePool", ranked.stream().map(UserMemory::graphEntry).toList());
+        }
+    }
+
+    private List<Entry> available(UUID owner, LocalDate today) {
+        return db.readInTenant(owner, sql -> sql.query(SELECT + VISIBLE + """
+                and (m.state = 'confirmed' or (m.state = 'candidate' and m.source_message_id is not null
+                    and (m.kind = 'recent' or m.profile_topic is not null)))
+                and (m.kind <> 'recent' or (not
+                """ + SUPERSEDED + """
+                    and coalesce(cast(? as date), current_date) between m.observed_on and coalesce(m.expires_on, m.observed_on + 14)))
+                order by m.observed_on desc, m.updated_at desc, m.id
+                """, this::read, owner, today));
     }
 
     public Map<String, Object> settings(UUID owner) {
@@ -110,6 +141,7 @@ public class UserMemory {
     public static Map<String, Object> agentContext(Entry entry) {
         var item = new java.util.LinkedHashMap<String, Object>();
         item.put("kind", entry.kind());
+        if ("candidate".equals(entry.state())) item.put("preliminary", true);
         item.put("content", entry.content());
         item.put("observedOn", entry.observedOn().toString());
         if (entry.expiresOn() != null) item.put("expiresOn", entry.expiresOn().toString());
@@ -125,7 +157,12 @@ public class UserMemory {
         item.put("memoryId", entry.id());
         if (entry.sourceMessageId() != null) item.put("messageId", entry.sourceMessageId());
         if (entry.noteRevision() != null) item.put("sourceVersion", entry.noteRevision());
-        if (entry.profileTopic() != null) item.put("profileTopic", entry.profileTopic());
+        if (entry.profileTopic() != null) {
+            item.put("profileTopic", entry.profileTopic());
+            var conversations = new java.util.HashSet<String>();
+            if (entry.profileSources() != null) entry.profileSources().forEach(q -> conversations.add(q.path("conversationId").asText()));
+            item.put("evidenceConversationCount", conversations.size());
+        }
         return item;
     }
 
@@ -254,12 +291,30 @@ public class UserMemory {
                 """, id, owner)) == 0) throw missing();
     }
 
+    public void recordReplySignals(UUID owner, UUID message, String text, LocalDate today, JsonNode reply) {
+        recordSignal(owner, message, text, today, reply.path("memorySignal"));
+        for (var signal : reply.path("memorySignals")) recordSignal(owner, message, text, today, signal);
+    }
+
     public void recordSignal(UUID owner, UUID message, String text, LocalDate today, JsonNode signal) {
         String kind = signal.path("kind").asText();
         String content = signal.path("content").asText().strip();
         String evidence = signal.path("evidence").asText().strip();
         if (message == null || !KINDS.contains(kind) || content.isEmpty() || content.length() > 500
                 || evidence.length() < 2 || evidence.length() > 240 || !text.contains(evidence)) return;
+        if ("recent".equals(kind) && signal.path("revises").isTextual()) {
+            UUID previous = UUID.fromString(signal.path("revises").asText());
+            db.inTenant(owner, sql -> sql.update("""
+                    update app.user_memory set content=?, evidence=?, source_message_id=?, observed_on=?,
+                        expires_on=?, state=?, updated_at=now()
+                    where id=? and owner_id=? and kind='recent' and state='candidate' and observed_on<=?
+                    and not exists(select 1 from app.user_memory other where other.owner_id=? and other.kind='recent'
+                        and other.source_message_id is not null and lower(other.content)=lower(?) and other.id<>?)
+                    """, content, evidence, message, today, today.plusDays(6),
+                    "self_statement".equals(signal.path("basis").asText()) ? "confirmed" : "candidate",
+                    previous, owner, today, owner, content, previous));
+            return;
+        }
         if (signal.path("inference").isObject()) {
             if ("tendency".equals(kind)) recordInference(owner, message, today, content, evidence, signal.path("inference"));
             return;
@@ -321,16 +376,23 @@ public class UserMemory {
                     ), ?, cast(? as jsonb)
                     where not exists (
                         select 1 from app.user_memory prior
-                        where prior.owner_id = ? and prior.kind = 'tendency' and lower(prior.content) = lower(?)
+                        where prior.owner_id = ? and prior.kind = 'tendency' and (lower(prior.content) = lower(?) or (prior.profile_topic = ? and prior.state = 'dismissed'))
                             and prior.state <> 'candidate'
                     )
                     on conflict (owner_id, profile_topic) where profile_topic is not null and state = 'candidate'
                     do update set content = excluded.content, observed_on = excluded.observed_on,
                         source_message_id = excluded.source_message_id, supporting_messages = excluded.supporting_messages,
-                        profile_evidence = excluded.profile_evidence, updated_at = now()
+                        profile_evidence = (select coalesce(jsonb_agg(value order by ord), '[]'::jsonb) from (
+                            select distinct on (value->>'messageId') value, ord from
+                              jsonb_array_elements(excluded.profile_evidence || m.profile_evidence)
+                              with ordinality as evidence(value,ord)
+                            where exists(select 1 from app.conversation_messages src where src.id=(value->>'messageId')::uuid
+                                and src.owner_id=m.owner_id and strpos(src.content,value->>'quote')>0)
+                            order by value->>'messageId', ord
+                        ) retained), updated_at = now()
                     where not (excluded.source_message_id = any(m.supporting_messages))
                         and excluded.observed_on >= m.observed_on
-                    """, UUID.randomUUID(), owner, content, today, message, sourceJson, topic, sourceJson, owner, content);
+                    """, UUID.randomUUID(), owner, content, today, message, sourceJson, topic, sourceJson, owner, content, topic);
             return null;
         });
     }

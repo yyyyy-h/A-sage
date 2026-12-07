@@ -16,6 +16,7 @@ const kinds: Record<MemoryKind, string> = {
 const groups = [
   { id: 'long-term', title: '长期画像', icon: UserRound, description: '已确认的偏好、兴趣与行为倾向', empty: '还没有已确认的长期画像。' },
   { id: 'recent', title: '近期状态', icon: Clock3, description: '有日期的近况、进展与约束', empty: '还没有近期状态。' },
+  { id: 'preliminary', title: '初步判断', icon: MessageSquare, description: '来自对话的线索，可随时纠正', empty: '还没有初步判断。' },
   { id: 'candidates', title: '待确认', icon: Inbox, description: 'Agent 整理的记忆，等你确认', empty: '没有待确认的记忆。' },
 ] as const;
 type Filter = 'all' | typeof groups[number]['id'];
@@ -117,10 +118,12 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
   }
 
   const memories = settings?.entries ?? [];
+  const preliminary = (e: MemoryEntry) => e.state === 'candidate' && !!e.sourceMessageId && (e.kind === 'recent' || !!e.profileTopic);
   const byGroup = {
+    preliminary: memories.filter(preliminary),
     'long-term': memories.filter((entry) => entry.state === 'confirmed' && entry.kind !== 'recent'),
     recent: memories.filter((entry) => entry.state === 'confirmed' && entry.kind === 'recent'),
-    candidates: memories.filter((entry) => entry.state === 'candidate'),
+    candidates: memories.filter((entry) => entry.state === 'candidate' && !preliminary(entry)),
   };
   const locked = busy || loading || draft !== undefined;
   const visibleGroups = filter === 'all' ? groups.filter(({ id }) => id !== 'candidates' || byGroup[id].length) :
@@ -148,9 +151,10 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
           {entry.evidence && <blockquote>{entry.evidence}</blockquote>}
           {!!entry.profileSources?.length && <details>
             <summary>查看 {entry.profileSources.length} 条对话依据</summary>
-            {entry.profileSources.map(({ messageId, conversationId: sourceId, createdAt, quote }) =>
+            {entry.profileSources.map(({ messageId, conversationId: sourceId, createdAt, quote, precedingReply }) =>
               <blockquote key={messageId}>
-                <div>{quote}</div>
+                {precedingReply && <small>上一条回复：{precedingReply}</small>}
+                <div>用户：{quote}</div>
                 <button type="button" className="ghost profile-source-link" onClick={() => onOpenConversation(sourceId)}>
                   <time dateTime={createdAt}>{new Date(createdAt).toLocaleDateString()}</time><ArrowUpRight size={14} />
                 </button>

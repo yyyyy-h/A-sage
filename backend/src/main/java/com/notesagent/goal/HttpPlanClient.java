@@ -79,9 +79,10 @@ public class HttpPlanClient implements PlanPort {
         Map<String, Object> facts = new LinkedHashMap<>();
         facts.put("term", Map.of("name", goal));
         preferences.addTo(ownerId, facts);
-        var memory = userMemory.confirmed(ownerId).stream().map(UserMemory::agentContext).toList();
+        var relevant = userMemory.relevant(ownerId, null, goal);
+        var memory = relevant.stream().filter(e -> !"recent".equals(e.kind())).limit(40).map(UserMemory::agentContext).toList();
         if (!memory.isEmpty()) facts.put("user_memory", memory);
-        var recent = userMemory.recentContext(ownerId, null);
+        var recent = relevant.stream().filter(e -> "recent".equals(e.kind())).limit(8).map(UserMemory::agentContext).toList();
         if (!recent.isEmpty()) facts.put("recent_status", recent);
         facts.put("anchors", existingTerms.stream().limit(32)
                 .map(t -> Map.of("name", t.name(), "status", t.status())).toList());

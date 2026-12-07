@@ -99,8 +99,8 @@ public class HttpTeachingClient {
         LocalDate today = LocalDate.now(zone);
         body.put("localDate", today.toString());
         body.put("timeZone", zone.getId());
-        body.put("userMemory", userMemory.confirmed(owner).stream().map(UserMemory::graphEntry).toList());
-        body.put("recentStatus", userMemory.nodeRecentContext(owner, today));
+        var relevantMemory = userMemory.relevant(owner, today, name);
+        userMemory.addNodeContext(body, relevantMemory);
         body.put("personalNotesAvailable", userMemory.hasPersonalNotebooks(owner)
                 || !userMemory.confirmedRecent(owner, today).isEmpty());
         if (conversationId != null) {

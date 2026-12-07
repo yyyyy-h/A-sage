@@ -99,6 +99,7 @@ class DialogueRequest(BaseModel):
     localDate: date | None = None
     timeZone: str = "UTC"
     nodeModel: NodeModelSettings | None = None
+    profilePool: list[dict] = Field(default_factory=list)
     userMemory: list[dict] = Field(default_factory=list, max_length=40)
     recentStatus: list[dict] = Field(default_factory=list, max_length=8)
     profileEvidence: list[list[dict]] = Field(default_factory=list, exclude=True)
@@ -132,12 +133,23 @@ class MemorySignal(BaseModel):
     content: str = Field(min_length=1, max_length=500)
     evidence: str = Field(min_length=2, max_length=240)
     explicit: bool = False
+    revises: UUID | None = None
     inference: ProfileInference | None = None
 
     def grounded(self, request: DialogueRequest) -> bool:
         evidence = self.evidence.strip()
         if len(evidence) < 2 or evidence not in request.text:
             return False
+        if self.revises:
+            prior = next((item for item in [*request.userMemory, *request.recentStatus]
+                          if str(self.revises) == str(item.get("memoryId"))
+                          and item.get("preliminary") and item.get("kind") == self.kind), None)
+            if prior is None:
+                return False
+            if self.kind == "tendency":
+                if not self.inference or not prior.get("profileTopic"):
+                    return False
+                self.inference.topic = prior["profileTopic"]
         if self.inference is None:
             return True
         if self.kind != "tendency" or self.explicit or not request.sourceMessageId:
@@ -162,6 +174,7 @@ class NodeReply(BaseModel):
     change: PlanChange | None = None
     correction: NodeCorrection | None = None
     preferenceSignal: PreferenceSignal | None = None
+    memorySignals: list[MemorySignal] = Field(default_factory=list, max_length=4)
     memorySignal: MemorySignal | None = None
     memoryNoteIds: list[UUID] = Field(default_factory=list, max_length=3)
     newTerms: list[PlanStep] = Field(default_factory=list, max_length=5)
@@ -207,6 +220,7 @@ class DialogueResult(BaseModel):
     nodeContext: NodeContext | None = None
     correction: NodeCorrection | None = None
     preferenceSignal: PreferenceSignal | None = None
+    memorySignals: list[MemorySignal] = Field(default_factory=list, max_length=4)
     memorySignal: MemorySignal | None = None
     resetNode: bool = False
     usage: list[Invocation] = Field(default_factory=list)
@@ -270,7 +284,7 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
     for key, items in (("user_memory", request.userMemory), ("recent_status", request.recentStatus)):
         if items:
             context[key] = [{field: value for field, value in item.items()
-                             if field not in {"memoryId", "messageId", "sourceVersion"}}
+                             if field not in {"messageId", "sourceVersion"}}
                             for item in items]
     if request.profileEvidence:
         context["related_profile_evidence"] = {
@@ -397,17 +411,29 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
                     payload["preferenceSignal"] = signal
             except ValueError:
                 pass
-        if isinstance(payload, dict) and "memorySignal" in payload:
-            candidate = payload.pop("memorySignal")
+        def grounded_signal(candidate):
             try:
                 signal = MemorySignal.model_validate(candidate)
                 basis = "contextual_pattern" if signal.inference else "self_statement"
                 recent_clue = (signal.kind == "recent" and signal.basis == "contextual_clue"
                                and not signal.explicit and signal.inference is None)
                 if (signal.basis == basis or recent_clue) and signal.grounded(request):
-                    payload["memorySignal"] = signal
+                    return signal
             except ValueError:
                 pass
+            return None
+
+        if isinstance(payload, dict):
+            if payload.get("correction") is not None:
+                try:
+                    NodeCorrection.model_validate(payload["correction"])
+                except ValueError:
+                    payload["correction"] = None
+            if "memorySignal" in payload:
+                payload["memorySignal"] = grounded_signal(payload["memorySignal"])
+            observations = payload.pop("memorySignals", [])
+            if isinstance(observations, list):
+                payload["memorySignals"] = [s for item in observations[:4] if (s := grounded_signal(item))]
         reply = NodeReply.model_validate(payload)
         if "local" not in reply.model_fields_set:
             raise ValueError("Dialogue reply requires local context")
@@ -567,7 +593,7 @@ def respond(request: DialogueRequest, provider: LlmProvider, harness: Harness | 
                 revisionId=revision.id, version=revision.version, sourceMessageId=revision.source_message_id,
             )
             return DialogueResult(action="study", goal=change.goal.strip(), studyIntent=intent, preferenceSignal=signal,
-                                  memorySignal=reply.memorySignal)
+                                  memorySignals=reply.memorySignals, memorySignal=reply.memorySignal)
         if not formal and previous is not None and change.kind != "study":
             updated = _revise_frame(harness, request, frame, change)
             reset_node = change.kind == "new_topic" or updated.focus != frame.focus
@@ -584,7 +610,7 @@ def respond(request: DialogueRequest, provider: LlmProvider, harness: Harness | 
                      if name.casefold() != known_name and name in reply.answer][:request.studyNode.newTermsRemaining]
     return DialogueResult(action="reply", answer=reply.answer.strip(), approach=reply.approach,
                           discussion=frame, nodeContext=local,
-                          resetNode=reset_node, correction=correction, preferenceSignal=signal, memorySignal=reply.memorySignal,
+                          resetNode=reset_node, correction=correction, preferenceSignal=signal, memorySignals=reply.memorySignals, memorySignal=reply.memorySignal,
                           materialReferences=references, webReferences=web_references, toolTrace=tool_trace, newTerms=new_terms,
                           resumeEvidence=reply.resumeEvidence,
                           expandedPrerequisite=tool_trace.get("prerequisite") if tool_trace else None)
