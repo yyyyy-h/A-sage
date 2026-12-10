@@ -1,0 +1,59 @@
+.anchored-popover {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  max-width: calc(100vw - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 13%);
+}
+
+.choice-menu { display: inline-flex; min-width: 0; max-width: 100%; }
+.choice-trigger, .choice-options button {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  text-align: start;
+  font: inherit;
+}
+.choice-trigger {
+  min-height: 34px;
+  width: 100%;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.choice-trigger[aria-disabled=true] { opacity: .6; cursor: default; }
+.choice-trigger[aria-expanded=true] { background: var(--accent-weak); }
+.choice-trigger:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
+.choice-menu[data-compact] .choice-trigger { min-height: 28px; padding: 3px 7px; border-color: transparent; }
+.choice-chevron { flex: none; margin-inline-start: auto; color: var(--muted); }
+.choice-trigger[aria-expanded=true] .choice-chevron { rotate: 180deg; }
+.choice-trigger .choice-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.choice-options { width: max-content; max-width: min(320px, calc(100vw - 24px)); padding: 4px; font-size: 13px; }
+.choice-options button {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+}
+.choice-options button + button { margin-top: 2px; }
+.choice-options button[aria-checked=true] { font-weight: 600; background: var(--surface-2); }
+.choice-options button:is(:hover, :focus-visible) { background: var(--accent-weak); }
+.choice-options button:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
+.choice-options .choice-text { flex: 1; overflow-wrap: anywhere; }
+.choice-options svg, .choice-trigger svg { flex: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .anchored-popover { animation: ui-reveal var(--motion-enter) var(--motion-ease); --motion-slide: -4px; }
+  .anchored-popover[data-placement=above] { --motion-slide: 4px; }
+  .choice-chevron { transition: rotate var(--motion-fast) var(--motion-ease); }
+  .choice-trigger, .choice-options button { transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
+}

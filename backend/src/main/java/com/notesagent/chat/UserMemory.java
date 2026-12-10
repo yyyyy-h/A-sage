@@ -94,7 +94,7 @@ public class UserMemory {
         }
     }
 
-    private List<Entry> available(UUID owner, LocalDate today) {
+    List<Entry> available(UUID owner, LocalDate today) {
         return db.readInTenant(owner, sql -> sql.query(SELECT + VISIBLE + """
                 and (m.state = 'confirmed' or (m.state = 'candidate' and m.source_message_id is not null
                     and (m.kind = 'recent' or m.profile_topic is not null)))

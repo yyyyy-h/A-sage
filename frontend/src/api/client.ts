@@ -350,7 +350,7 @@ export async function teachStream(
   await readEventStream(response, (event, data) => handleTeachEvent(event, data, handlers));
 }
 
-async function readEventStream(response: Response, onEvent: (event: string, data: string) => void) {
+export async function readEventStream(response: Response, onEvent: (event: string, data: string) => void) {
   if (response.body === null) throw new Error('服务没有返回流式响应');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();

@@ -1,0 +1,311 @@
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { ArrowUp, ChevronDown, ChevronUp, Check, Orbit, Paperclip, Sparkles, X } from 'lucide-react';
+import { chiefChatHistory, sendChiefMessage, type ChiefTurn } from '../api/chief-chat';
+import { localDayKey } from '../api/chief-plans';
+import type { TaskSuggestion } from '../api/schedule';
+import Markdown from '../components/Markdown';
+import ChatAttachment from '../components/ChatAttachment';
+import { filesFromClipboard, useAttachmentStatus } from '../components/chat-attachments';
+import { libraryFileUrl, uploadLibraryFile, type LibraryFile } from '../api/client';
+import type { PlanDay } from './ChiefPlanPane';
+
+type PlanProposal = { id: string; target: PlanDay };
+
+type Draft = { id: string; text: string; suggestionId?: string; suggestionTitle?: string; planDay?: string; proposalId?: string; updatePlan: boolean; applyPlan: boolean; attachmentIds: string[] };
+
+function latestPlanProposal(turn: ChiefTurn | undefined, topic: PlanDay | null): PlanProposal | undefined {
+  if (!turn || (turn.answer.match(/(?<!\d)(?:[01]?\d|2[0-3])[:：][0-5]\d(?!\d)/g) ?? []).length < 2) return;
+  const date = new Date(turn.createdAt);
+  if (!Number.isFinite(date.getTime())) return;
+  const headings = turn.answer.match(/(?:今天|今日|明天|明日)(?:的)?(?:安排|规划|日程|执行清单|时间表)/g);
+  const text = headings?.join(' ') ?? `${turn.answer}\n${turn.question}`;
+  const todayMentioned = /今天|今日/.test(text);
+  const tomorrowMentioned = /明天|明日/.test(text);
+  const day = todayMentioned === tomorrowMentioned ? topic?.day
+    : localDayKey(new Date(date.getFullYear(), date.getMonth(), date.getDate() + Number(tomorrowMentioned)));
+  if (!day) return;
+  const now = new Date();
+  const today = localDayKey(now);
+  const tomorrow = localDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+  if ((day !== today && day !== tomorrow) || (topic && day !== topic.day)) return;
+  return { id: turn.id, target: { day, label: day === today ? '今日' : '明日' } };
+}
+
+function confirmsPlan(input: string) {
+  const compact = input.replace(/[\s，,。.!！、]/g, '');
+  return /^(?:好的?|可以|行|嗯|对|没问题)?(?:那)?(?:就)?(?:(?:按(?:照)?(?:刚才(?:说的)?|这个(?:方案|安排)?|这一?版|上面(?:的方案)?|这样|这个计划))|这样|这么)(?:来|安排|排|执行|定)(?:吧|把|了|就行|就好)?$/.test(compact);
+}
+
+function ChiefProgress({ stages, active = false, writing = false }: {
+  stages: string[]; active?: boolean; writing?: boolean;
+}) {
+  const [startedAt] = useState(() => performance.now());
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => setElapsed(Math.floor((performance.now() - startedAt) / 1000)), 500);
+    return () => window.clearInterval(timer);
+  }, [active, startedAt]);
+
+  const steps = writing ? [...stages, '正在输出正文'] : stages.length ? stages : ['正在准备本轮回复'];
+  const label = active ? '正在思考' : '已完成处理';
+  return (
+    <details className={`chief-chat-progress thinking-summary${active ? ' thinking-progress' : ''}`}
+      open={active} data-active={active}>
+      <summary>
+        {active ? <Orbit className="thinking-icon" aria-hidden="true" /> : <Check className="thinking-icon" aria-hidden="true" />}
+        <span className="chief-progress-label">{label}</span>
+        <span className="thinking-elapsed">· {active ? `${elapsed} 秒` : `${stages.length} 步`}</span>
+      </summary>
+      {active && <span className="chief-progress-announcement" role="status">{steps.at(-1)}</span>}
+      <ol className="thinking-steps" aria-label="处理步骤">
+        {steps.map((stage, index) => (
+          <li key={index}>
+            <span className="thinking-step-title" aria-current={active && index === steps.length - 1 ? 'step' : undefined}>
+              {stage}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
+export default function ChiefChat({ discussion, planDiscussion, onClearDiscussion, onPlanUpdated }: {
+  discussion: { item: TaskSuggestion } | null;
+  planDiscussion: PlanDay | null;
+  onClearDiscussion: () => void;
+  onPlanUpdated: (day: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [input, setInput] = useState('');
+  const [turns, setTurns] = useState<ChiefTurn[]>([]);
+  const [pending, setPending] = useState<Draft>();
+  const [attachments, setAttachments] = useState<LibraryFile[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [stages, setStages] = useState<string[]>([]);
+  useAttachmentStatus(attachments, setAttachments);
+  const [preview, setPreview] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [historyVersion, setHistoryVersion] = useState(0);
+  const retry = useRef<Draft | undefined>(undefined);
+  const transcript = useRef<HTMLDivElement>(null);
+  const expandButton = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
+  const historyId = useId();
+
+  useEffect(() => {
+    let active = true;
+    void chiefChatHistory().then((history) => {
+      if (active) setTurns(history);
+    }).catch(() => {
+      if (active) setError('暂时无法读取幕僚长的历史对话。');
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [historyVersion]);
+
+  useEffect(() => {
+    if (discussion || planDiscussion) setExpanded(true);
+  }, [discussion, planDiscussion]);
+
+  useEffect(() => {
+    const element = transcript.current;
+    if (expanded && element) element.scrollTop = element.scrollHeight;
+  }, [expanded, turns.length, pending]);
+
+  function followTranscript() {
+    const element = transcript.current;
+    if (element && element.scrollHeight - element.scrollTop - element.clientHeight < 80) {
+      requestAnimationFrame(() => { element.scrollTop = element.scrollHeight; });
+    }
+  }
+
+  function collapse() {
+    setExpanded(false);
+    requestAnimationFrame(() => expandButton.current?.focus());
+  }
+
+  async function attach(files: File[]) {
+    if (!files.length || uploading || pending) return;
+    const remaining = 6 - attachments.length;
+    const errors: string[] = files.length > remaining ? ['每条消息最多附加 6 个文件。'] : [];
+    setUploading(true);
+    setError('');
+    try {
+      for (const file of files.slice(0, remaining)) {
+        try {
+          const uploaded = await uploadLibraryFile(file);
+          setAttachments((current) => current.some(({ id }) => id === uploaded.id) ? current : [...current, uploaded]);
+        } catch (failure) {
+          errors.push(`${file.name} · ${failure instanceof Error ? failure.message : '上传失败'}`);
+        }
+      }
+      setError(errors.join(' / '));
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function openAttachment(file: LibraryFile) {
+    try {
+      const url = await libraryFileUrl(file.id);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file.name;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setError('暂时无法打开附件。');
+    }
+  }
+
+  const blocked = !!pending || loading || uploading || attachments.some(({ status }) => status !== 'ready');
+  const proposal = discussion ? undefined : latestPlanProposal(turns.at(-1), planDiscussion);
+
+  async function send(mode: 'chat' | 'draft' | 'calendar' = 'chat') {
+    const applyPlan = mode === 'calendar' || (mode === 'chat' && !!proposal && attachments.length === 0 && confirmsPlan(input));
+    const updatePlan = mode === 'draft';
+    const approved = applyPlan || updatePlan ? proposal : undefined;
+    const typed = input.trim();
+    const text = typed || (applyPlan ? '按这版安排更新当天日程。'
+      : updatePlan ? '根据我们刚才讨论的安排更新当天草案。'
+      : attachments.length ? '请阅读我附上的文件，并概括主要内容。' : '');
+    if (!text || blocked) return;
+    const suggestion = discussion?.item;
+    const planDay = approved?.target.day ?? planDiscussion?.day;
+    const attachmentIds = attachments.map(({ id }) => id);
+    const previous = retry.current;
+    const draft = previous?.text === text && previous.suggestionId === suggestion?.id
+      && previous.planDay === planDay && previous.proposalId === approved?.id && previous.updatePlan === updatePlan && previous.applyPlan === applyPlan
+      && previous.attachmentIds.join(',') === attachmentIds.join(',')
+      ? previous : { id: crypto.randomUUID(), text, suggestionId: suggestion?.id, suggestionTitle: suggestion?.title,
+        planDay, proposalId: approved?.id, updatePlan, applyPlan, attachmentIds };
+    retry.current = draft;
+    setExpanded(true);
+    setPending(draft);
+    setPreview('');
+    setStages([]);
+    setError('');
+    setInput('');
+    try {
+      const saved = await sendChiefMessage({ id: draft.id, text: draft.text, suggestionId: draft.suggestionId, planDay: draft.planDay,
+        proposalId: draft.proposalId, updatePlan: draft.updatePlan, applyPlan: draft.applyPlan, attachmentIds: draft.attachmentIds }, (fragment) => {
+        setPreview((current) => current + fragment);
+        followTranscript();
+      }, (stage) => {
+        setStages((current) => [...current, stage]);
+        followTranscript();
+      });
+      setTurns((current) => current.some(({ id }) => saved.id === id) ? current : [...current, saved]);
+      retry.current = undefined;
+      setAttachments([]);
+      if ((draft.updatePlan || draft.applyPlan) && draft.planDay) onPlanUpdated(draft.planDay);
+      if (!draft.planDay) onClearDiscussion();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '幕僚长暂时无法回复。');
+      setInput(typed);
+    } finally {
+      setPending(undefined);
+      setPreview('');
+    }
+  }
+
+  return <>
+    <div className="chief-chat-dock-space" aria-hidden="true" />
+    <section className={`chief-chat${expanded ? ' chief-chat-expanded' : ''}`}
+      role={expanded ? 'dialog' : undefined} aria-labelledby={titleId}
+      onKeyDown={(event) => {
+        if (expanded && event.key === 'Escape' && !(event.target as HTMLElement).closest('dialog')) {
+          event.preventDefault();
+          collapse();
+        }
+      }}>
+      <header className="chief-chat-header">
+        <h2 id={titleId}><Sparkles size={17} aria-hidden="true" />与幕僚长对话</h2>
+        <button type="button" className="ghost" ref={expandButton}
+          aria-expanded={expanded} aria-controls={historyId}
+          title={expanded ? '收起对话' : '展开对话'}
+          aria-label={expanded ? '收起对话' : '展开对话'}
+          onClick={expanded ? collapse : () => setExpanded(true)}>
+          {expanded ? <ChevronDown size={18} aria-hidden="true" /> : <ChevronUp size={18} aria-hidden="true" />}
+        </button>
+      </header>
+      <div className="chief-chat-history" id={historyId} inert={!expanded} ref={transcript} aria-label="幕僚长对话记录" role="region">
+        <div className="chief-chat-messages">
+          {loading && <p className="chief-chat-empty" role="status">正在读取对话记录…</p>}
+          {!loading && !error && !turns.length && !pending && <p className="chief-chat-empty">可以从今天最需要做的取舍聊起。</p>}
+          {turns.map((turn) => <article key={turn.id} className="chief-chat-turn">
+            <div className="chief-chat-question">
+              {turn.suggestionTitle && <small>{turn.suggestionTitle}</small>}
+              {turn.question}
+            </div>
+            <div className="chief-chat-answer">
+              {!!turn.progress?.length && <ChiefProgress stages={turn.progress} />}
+              <Markdown text={turn.answer} />
+              {proposal?.id === turn.id && !pending && <button type="button" className="ghost chief-chat-plan-action"
+                disabled={blocked || !!input.trim() || attachments.length > 0}
+                onClick={() => void send('calendar')}>用这版更新{proposal.target.label}日程</button>}
+            </div>
+          </article>)}
+          {pending && <article className="chief-chat-turn">
+            <div className="chief-chat-question">{pending.text}</div>
+            <div className="chief-chat-answer">
+              <ChiefProgress stages={stages} active writing={!!preview} />
+              {preview && <Markdown text={preview} />}
+            </div>
+          </article>}
+        </div>
+      </div>
+      {error && <div className="chief-chat-error" role="alert">
+        {error}
+        {!turns.length && !input && <button type="button" className="ghost"
+          onClick={() => { setError(''); setLoading(true); setHistoryVersion((n) => n + 1); }}>重新加载</button>}
+      </div>}
+      <form className="chief-chat-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void send(); }}>
+        {(discussion || planDiscussion) && <div className="chief-chat-topic">
+          <span>{planDiscussion ? `讨论 · ${planDiscussion.label}安排` : `讨论 · ${discussion?.item.title}`}</span>
+          {planDiscussion && <button type="button" className="ghost" disabled={blocked}
+            onClick={() => void send('draft')}>更新草案</button>}
+          <button type="button" className="ghost" aria-label={planDiscussion ? '取消规划改稿' : '移除建议引用'} disabled={!!pending}
+            onClick={onClearDiscussion}><X size={14} /></button>
+        </div>}
+        {!!attachments.length && <div className="chat-document-attachments chief-chat-attachments">
+          {attachments.map((file) => <ChatAttachment key={file.id} file={file}
+            status={file.status === 'ready' ? undefined : file.status === 'failed' ? '解析失败' : '正在解析'}
+            onOpen={() => void openAttachment(file)}
+            onRemove={pending ? undefined : () => setAttachments((current) => current.filter(({ id }) => id !== file.id))} />)}
+        </div>}
+        <input type="file" ref={fileInput} hidden multiple onChange={(event) => {
+          void attach(Array.from(event.currentTarget.files ?? []));
+          event.currentTarget.value = '';
+        }} />
+        <div className="chief-chat-input">
+          <button type="button" className="ghost" aria-label="添加附件" disabled={!!pending || uploading || attachments.length >= 6}
+            onClick={() => fileInput.current?.click()}><Paperclip size={16} aria-hidden="true" /></button>
+          <textarea aria-label="给幕僚长发消息" placeholder="和幕僚长聊聊现在要处理的事…" rows={expanded ? 2 : 1} maxLength={4000}
+            value={input} disabled={!!pending} onChange={(event) => setInput(event.target.value)}
+            onPaste={(event) => {
+              const files = filesFromClipboard(event.clipboardData);
+              if (!files.length) return;
+              event.preventDefault();
+              void attach(files);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }
+            }} />
+          <button className="primary" aria-label="发送给幕僚长" disabled={(!input.trim() && !attachments.length) || blocked}>
+            <ArrowUp size={18} aria-hidden="true" />
+          </button>
+        </div>
+        {uploading && <span className="chief-feedback" role="status">正在上传附件…</span>}
+      </form>
+    </section>
+  </>;
+}

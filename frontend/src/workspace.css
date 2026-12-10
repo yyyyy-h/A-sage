@@ -181,3 +181,29 @@ details[open] > .workspace-nav-group > svg { rotate: 90deg; }
 }
 
 .model-reasoning p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; border-inline-start: 2px solid currentColor; padding-inline-start: 1em; }
+
+.workspace-tools { position: relative; }
+.workspace-tools > button[data-active=true],
+.workspace-tools > button[aria-expanded=true] { background: var(--accent-weak); color: var(--text); }
+.workspace-tools-panel {
+  position: absolute;
+  z-index: 25;
+  inset-inline-start: calc(100% + 10px);
+  top: -3px;
+  display: grid;
+  gap: 2px;
+  min-width: 134px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 6px 18px #00000014;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-tools-panel { animation: workspace-tools-open 150ms ease-out both; }
+  .workspace-nav-group > svg { transition: rotate 150ms ease; }
+}
+@keyframes workspace-tools-open {
+  from { opacity: 0; transform: translateX(-3px); }
+  to { opacity: 1; transform: translateX(0); }
+}

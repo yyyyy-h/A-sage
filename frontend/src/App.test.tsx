@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
+import { localDayKey } from './api/chief-plans';
 import ConversationSidebar from './views/ConversationSidebar';
 
 type Handler = [method: string, urlFragment: string, body: unknown, status?: number];
@@ -914,6 +915,176 @@ describe('App（聊天式）', () => {
     // 点第二个 → 读回它的消息
     fireEvent.click(secondConversation);
     expect(await screen.findByText('求导是什么', { selector: '.msg-body' })).toBeInTheDocument();
+  });
+
+  it('从任务看板进入幕僚长，在工作台里引用建议并继续独立对话', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    window.history.replaceState(null, '', '/tasks');
+    const suggestion = { id: 'suggest-1', title: '提前彩排', reason: '下周需要做演示。',
+      noteId: 'n1', noteTitle: '本周笔记', evidence: '还没有做过彩排。' };
+    const turn = { id: 't1', question: '我今天应该怎么安排？', answer: '先留出二十分钟彩排。',
+      suggestionTitle: suggestion.title, createdAt: '2026-12-09T00:00:00Z', progress: ['整理对话上下文', '组织回复'] };
+    let sent = false;
+    const fetchMock = mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/workspace/tasks', []],
+      ['GET', '/api/workspace/task-suggestions', [suggestion]],
+      ['GET', '/api/workspace/chief-chat', () => sent ? [turn] : []],
+      ['POST', '/api/library', { id: 'attached', name: '安排.txt', mime: 'text/plain', status: 'ready' }],
+      ['POST', '/api/workspace/chief-chat', () => { sent = true; return dialogueStream(turn); }],
+    ]);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: /幕僚长.*1 条待查看/ }));
+    expect(window.location.pathname).toBe('/chief-of-staff');
+    expect(await screen.findByText(suggestion.reason)).toBeVisible();
+    fireEvent.click(screen.getByText(suggestion.title).closest('summary')!);
+    fireEvent.click(screen.getByRole('button', { name: '聊聊这件事' }));
+
+    const chat = await screen.findByRole('dialog', { name: '与幕僚长对话' });
+    expect(within(chat).getByText(/讨论.*提前彩排/)).toBeVisible();
+    const composer = within(chat).getByRole('textbox', { name: '给幕僚长发消息' });
+    fireEvent.paste(composer, { clipboardData: { files: [new File(['上午开会'], '安排.txt', { type: 'text/plain' })] } });
+    expect(await within(chat).findByText('安排.txt')).toBeVisible();
+    fireEvent.change(composer, { target: { value: turn.question } });
+    fireEvent.click(within(chat).getByRole('button', { name: '发送给幕僚长' }));
+    expect(await within(chat).findByText(turn.answer)).toBeVisible();
+    expect(window.location.pathname).toBe('/chief-of-staff');
+    const request = fetchMock.mock.calls.find(([url, init]) => url === '/api/workspace/chief-chat' && init?.method === 'POST');
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ text: turn.question, suggestionId: suggestion.id, attachmentIds: ['attached'] });
+    expect(fetchMock.mock.calls.some(([url, init]) => url === '/api/conversations' && init?.method === 'POST')).toBe(false);
+
+    fireEvent.click(within(chat).getByRole('button', { name: '收起对话' }));
+    fireEvent.click(screen.getByRole('button', { name: '任务看板' }));
+    fireEvent.click(await screen.findByRole('button', { name: /幕僚长.*1 条待查看/ }));
+    fireEvent.click(screen.getByRole('button', { name: '展开对话' }));
+    expect(await screen.findByText(turn.answer)).toBeVisible();
+    const progress = screen.getByText('已完成处理').closest('details')!;
+    expect(progress).not.toHaveAttribute('open');
+    fireEvent.click(within(progress).getByText('已完成处理'));
+    expect(screen.getByText('组织回复')).toBeVisible();
+  });
+
+  it('两日总览的候选入口跳到建议区，默认呈现前三条', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    window.history.replaceState(null, '', '/chief-of-staff');
+    mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/workspace/chief-chat', []],
+      ['GET', '/api/workspace/day-plans', { draft: null, calendar: [] }],
+      ['GET', '/api/workspace/task-suggestions', [1, 2, 3, 4, 5].map((id) =>
+        ({ id: String(id), title: `候选事项 ${id}`, reason: '需要进一步考虑。', evidence: '原文', noteTitle: '笔记', noteId: 'n1' }))],
+    ]);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '5 条待查看' }));
+    expect(screen.getByRole('heading', { name: '可能要解决的事情' })).toHaveFocus();
+    expect(screen.getByText('候选事项 3')).toBeVisible();
+    expect(screen.queryByText('候选事项 4')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 2 条建议' }));
+    expect(screen.getByText('候选事项 5')).toBeVisible();
+  });
+
+  it('在普通幕僚长对话确认今日方案后直接刷新正式日程', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    window.history.replaceState(null, '', '/chief-of-staff');
+    const now = new Date();
+    const day = localDayKey(now);
+    const path = '/api/workspace/day-plans/' + day;
+    const proposal = { id: 'today-proposal', question: '今天怎么安排？',
+      answer: '今天执行清单：10:00 整理资料，14:00 练习演示。', createdAt: now.toISOString(), suggestionTitle: null };
+    let calendar = [{ id: 'e1', title: '例行会议', startsAt: day + 'T16:00', endsAt: day + 'T17:00', allDay: false }];
+    let draft: unknown = { revision: 'old', applied: true, contents: { blocks: [], deferred: [] } };
+    const fetchMock = mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/workspace/task-suggestions', []],
+      ['GET', '/api/workspace/day-plans', { draft: null, calendar: [] }],
+      ['GET', path, () => ({ draft, calendar })],
+      ['GET', '/api/workspace/chief-chat', [proposal]],
+      ['POST', '/api/workspace/chief-chat', () => {
+        calendar = [...calendar, { id: 'e2', title: '练习演示', startsAt: day + 'T14:00', endsAt: day + 'T14:30', allDay: false }];
+        draft = { revision: 'new', applied: true, contents: { deferred: [], blocks: [
+          { title: '练习演示', start: '14:00', end: '14:30', kind: 'task', taskId: null, reason: '' },
+        ] } };
+        return dialogueStream({ id: 'confirmed', question: '好，就这样安排把', answer: '已更新今日日程。' });
+      }],
+    ]);
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '展开对话' }));
+    const chat = await screen.findByRole('dialog', { name: '与幕僚长对话' });
+    expect(await within(chat).findByRole('button', { name: '用这版更新今日日程' })).toBeVisible();
+    fireEvent.change(within(chat).getByRole('textbox', { name: '给幕僚长发消息' }), { target: { value: '好，就这样安排把' } });
+    fireEvent.click(within(chat).getByRole('button', { name: '发送给幕僚长' }));
+    expect(await within(chat).findByText('已更新今日日程。')).toBeVisible();
+    const request = fetchMock.mock.calls.find(([url, init]) => url === '/api/workspace/chief-chat' && init?.method === 'POST');
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ planDay: day, proposalId: proposal.id, applyPlan: true, updatePlan: false });
+    const today = screen.getByRole('region', { name: /^今日/ });
+    expect(await within(today).findByRole('button', { name: '14:00–14:30 练习演示' })).toHaveAttribute('data-kind', 'calendar');
+    expect(within(today).getByText('已写入日历')).toBeVisible();
+    expect(within(today).getByRole('button', { name: '16:00–17:00 例行会议' })).toBeVisible();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/apply'))).toBe(false);
+  });
+
+  it('明日草案可以从幕僚长对话调整，保存改动后确认写入', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    window.history.replaceState(null, '', '/chief-of-staff');
+    const now = new Date();
+    const day = localDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+    const path = '/api/workspace/day-plans/' + day;
+    const original = { start: '10:00', end: '10:30', title: '面试复盘', kind: 'task', taskId: null, reason: '及时复盘' };
+    let discussed = false;
+    let plan = { revision: 'r1', applied: false, contents: { blocks: [original], deferred: [] } };
+    let calendar: { id: string; title: string; startsAt: string; endsAt: string; allDay: boolean }[] = [];
+    const fetchMock = mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/workspace/task-suggestions', []],
+      ['GET', '/api/workspace/chief-chat', []],
+      ['GET', '/api/workspace/day-plans', { draft: null, calendar: [] }],
+      ['GET', path, () => ({ draft: plan, calendar })],
+      ['POST', '/api/workspace/chief-chat', () => {
+        if (!discussed) {
+          discussed = true;
+          return dialogueStream({ id: 'discussion', question: '推迟到十一点', answer: '可以推迟到十一点。', suggestionTitle: null });
+        }
+        plan = { ...plan, revision: 'r2', contents: { ...plan.contents, blocks: [{ ...original, start: '11:00', end: '11:30' }] } };
+        return dialogueStream({ id: 't1', question: '推迟到十一点', answer: '已更新规划草案。', suggestionTitle: null });
+      }],
+      ['PUT', path, () => {
+        plan = { ...plan, revision: 'r3', contents: { ...plan.contents, blocks: [{ ...original, start: '11:15', end: '11:30' }] } };
+        return { draft: plan, calendar };
+      }],
+      ['POST', path + '/apply', () => {
+        plan = { ...plan, applied: true };
+        calendar = [{ id: 'e1', title: original.title, startsAt: day + 'T11:15', endsAt: day + 'T11:30', allDay: false }];
+        return { draft: plan, calendar };
+      }],
+    ]);
+    render(<App />);
+    expect(screen.getByRole('region', { name: /^今日/ })).toBeInTheDocument();
+    const pane = screen.getByRole('region', { name: /^明日/ });
+    expect(await within(pane).findByRole('button', { name: '10:00–10:30 面试复盘' })).toBeVisible();
+    fireEvent.click(within(pane).getByRole('button', { name: '讨论这天的安排' }));
+    const chat = await screen.findByRole('dialog', { name: '与幕僚长对话' });
+    fireEvent.change(within(chat).getByRole('textbox', { name: '给幕僚长发消息' }), { target: { value: '推迟到十一点' } });
+    fireEvent.click(within(chat).getByRole('button', { name: '发送给幕僚长' }));
+    expect(await within(chat).findByText('可以推迟到十一点。')).toBeVisible();
+    fireEvent.click(within(chat).getByRole('button', { name: '更新草案' }));
+    expect(await within(chat).findByText('已更新规划草案。')).toBeVisible();
+    const requests = fetchMock.mock.calls.filter(([url, init]) => url === '/api/workspace/chief-chat' && init?.method === 'POST');
+    expect(JSON.parse(String(requests[0]?.[1]?.body))).toMatchObject({ planDay: day, updatePlan: false, text: '推迟到十一点' });
+    expect(JSON.parse(String(requests[1]?.[1]?.body))).toMatchObject({ planDay: day, updatePlan: true });
+    fireEvent.click(within(chat).getByRole('button', { name: '收起对话' }));
+    expect(await within(pane).findByText(/本次调整/)).toBeVisible();
+    fireEvent.click(within(pane).getByRole('button', { name: '11:00–11:30 面试复盘' }));
+    const detail = screen.getByRole('dialog', { name: '面试复盘' });
+    expect(within(detail).getByLabelText('面试复盘开始时间')).toHaveValue('11:00');
+    fireEvent.change(within(detail).getByLabelText('面试复盘开始时间'), { target: { value: '11:15' } });
+    fireEvent.click(within(detail).getByRole('button', { name: '完成' }));
+    expect(within(pane).getByRole('button', { name: '确认并写入日历' })).toBeDisabled();
+    fireEvent.click(within(pane).getByRole('button', { name: '保存改动' }));
+    await waitFor(() => expect(within(pane).getByRole('button', { name: '确认并写入日历' })).toBeEnabled());
+    fireEvent.click(within(pane).getByRole('button', { name: '确认并写入日历' }));
+    expect(await within(pane).findByText('已写入日历')).toBeVisible();
+    fireEvent.click(within(pane).getByRole('button', { name: '11:15–11:30 面试复盘' }));
+    expect(within(screen.getByRole('dialog', { name: '面试复盘' })).getByText(/日历安排/)).toBeVisible();
   });
 
   it('在侧栏新建笔记本，支持取消、就地报错和创建后切换', async () => {

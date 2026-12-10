@@ -10,6 +10,8 @@ import {
 import ChatView from './views/ChatView';
 import LearningPreferencesDialog from './components/LearningPreferencesDialog';
 import ProfileView from './views/ProfileView';
+import ScheduleView from './views/ScheduleView';
+import ChiefOfStaffView from './views/ChiefOfStaffView';
 import AccountCenter from './components/AccountCenter';
 import AppRail, { WorkspaceLinks, type RailView } from './components/AppRail';
 import ConversationSidebar, { ConversationSidebarToggle } from './views/ConversationSidebar';
@@ -259,7 +261,7 @@ export default function App() {
       )}
 
       <div className={`main-pane ${view === 'chat' ? '' : 'main-pane-scroll'}`}>
-        {view !== 'chat' && view !== 'notes' && view !== 'library' && view !== 'profile' && (
+        {view !== 'chat' && view !== 'notes' && view !== 'library' && view !== 'profile' && view !== 'chief-of-staff' && view !== 'tasks' && view !== 'calendar' && (
           <div className="topbar"><button className="ghost" onClick={logout}>退出登录</button></div>
         )}
         {view === 'terms' ? (
@@ -273,6 +275,10 @@ export default function App() {
           <GraphView />
         ) : view === 'review' ? (
           <ReviewView />
+        ) : view === 'tasks' || view === 'calendar' ? (
+          <ScheduleView key={view} view={view} onNavigate={selectView} />
+        ) : view === 'chief-of-staff' ? (
+          <ChiefOfStaffView onOpenNote={openNote} onOpenBoard={() => selectView('tasks')} />
         ) : view === 'profile' ? (
           <ProfileView onOpenNote={openNote} onOpenConversation={(id) => navigate({ view: 'chat', id })} onLogout={logout} />
         ) : (

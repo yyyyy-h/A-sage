@@ -17,7 +17,9 @@ export function readRoute(): AppRoute {
   if (path === '/graph') return { view: 'graph', id: null };
   if (path === '/review') return { view: 'review', id: null };
   if (path === '/terms') return { view: 'terms', id: null };
+  if (path === '/chief-of-staff') return { view: 'chief-of-staff', id: null };
   if (path === '/profile') return { view: 'profile', id: null };
+  if (path === '/tasks' || path === '/calendar') return { view: path.slice(1) as 'tasks' | 'calendar', id: null };
   return { view: 'chat', id: null };
 }
 

@@ -4,6 +4,8 @@ import App from './App';
 import './styles.css';
 import './workspace.css';
 import './collections.css';
+import './motion.css';
+import './components/choice-menu.css';
 import { applyTheme, readTheme } from './theme';
 
 applyTheme(readTheme());

@@ -1,0 +1,71 @@
+:root {
+  --motion-fast: 140ms;
+  --motion-enter: 190ms;
+  --motion-ease: cubic-bezier(.2, .75, .25, 1);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .main-pane > :not(.topbar) {
+    animation: ui-fade-in var(--motion-enter) var(--motion-ease);
+  }
+
+  dialog[open] {
+    animation: ui-reveal var(--motion-enter) var(--motion-ease);
+  }
+  dialog[open]::backdrop {
+    animation: ui-fade-in var(--motion-enter) ease-out;
+  }
+
+  :is(.node-model-panel, .chat-options-panel, .collection-properties-panel) {
+    animation: ui-reveal var(--motion-enter) var(--motion-ease);
+  }
+  details[open] > .workspace-nav-children {
+    animation: ui-reveal var(--motion-fast) var(--motion-ease);
+  }
+
+  :is(.workspace-nav-item, .workspace-icon-button, .workspace-account-trigger, .conv-item,
+      .notebook-item, .note-row, .document-library-row, .document-library-folders button,
+      .profile-stat, .profile-filters button, .profile-settings-row,
+      .schedule-modes button) {
+    transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease,
+      color var(--motion-fast) ease;
+  }
+
+  .profile-stat-top > svg {
+    transition: translate var(--motion-fast) var(--motion-ease), rotate var(--motion-fast) var(--motion-ease);
+  }
+  .profile-stat:is(:hover, :focus-visible) .profile-stat-top > svg {
+    translate: 2px 2px;
+  }
+
+  .chat-input {
+    transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
+  }
+  .chat-document-attachments .chat-attachment {
+    animation: ui-reveal var(--motion-enter) var(--motion-ease);
+  }
+
+  :is(.profile-list-section, .notebook-create, .document-library-folder-editor, .collection-empty) {
+    animation: ui-fade-in var(--motion-enter) var(--motion-ease);
+  }
+  :is(.graph-node, .g-edge) {
+    transition: opacity var(--motion-fast) ease;
+  }
+}
+
+@keyframes ui-fade-in {
+  from { opacity: 0; }
+}
+
+@keyframes ui-reveal {
+  from { opacity: 0; translate: 0 var(--motion-slide, 4px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none; }
+  button:active:not(:disabled) { transform: none; }
+
+  .profile-refreshing {
+    animation: none;
+  }
+}

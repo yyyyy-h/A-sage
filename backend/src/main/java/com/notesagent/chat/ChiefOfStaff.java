@@ -1,0 +1,174 @@
+package com.notesagent.chat;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.notesagent.agent.llm.LlmClient;
+import com.notesagent.agent.llm.LlmUnavailableException;
+import com.notesagent.api.ApiException;
+import com.notesagent.tenant.TenantAwareJdbc;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Service;
+
+@Service
+public class ChiefOfStaff {
+    private static final String NOTE_ACCESS = """
+            n.deleted_at is null and n.status = 'active'
+                and coalesce(n.personal_context, b.use_for_personal_context, false)
+            """;
+    private static final String SOURCED = """
+            from app.workspace_task_suggestions s join app.notes n on n.id = s.source_note_id and n.owner_id = s.owner_id
+            left join app.notebooks b on b.id = n.notebook_id and b.owner_id = n.owner_id
+            where s.owner_id = ? and s.state = 'pending' and strpos(n.body, s.evidence) > 0 and
+            """ + NOTE_ACCESS;
+    private static final RowMapper<Suggestion> SUGGESTION = (row, index) -> new Suggestion(
+            row.getObject("id", UUID.class), row.getString("title"), row.getString("reason"),
+            row.getObject("source_note_id", UUID.class), row.getString("note_title"), row.getString("evidence"));
+
+    public record Suggestion(UUID id, String title, String reason, UUID noteId, String noteTitle, String evidence) {}
+    public record Analysis(int added, boolean hasNotes) {}
+
+    private final TenantAwareJdbc db;
+    private final ObjectProvider<LlmClient> models;
+    private final ObjectMapper mapper;
+    private final UserMemory memory;
+    private final String prompt;
+
+    public ChiefOfStaff(TenantAwareJdbc db, ObjectProvider<LlmClient> models, ObjectMapper mapper, UserMemory memory)
+            throws IOException {
+        this.db = db;
+        this.models = models;
+        this.mapper = mapper;
+        this.memory = memory;
+        this.prompt = new ClassPathResource("workspace-chief-of-staff.md").getContentAsString(StandardCharsets.UTF_8);
+    }
+
+    public List<Suggestion> pending(UUID owner) {
+        return db.readInTenant(owner, sql -> sql.query(
+                "select s.*, n.title as note_title " + SOURCED + " order by s.created_at, s.id", SUGGESTION, owner));
+    }
+
+    public Analysis analyze(UUID owner, LocalDate today) {
+        var notes = authorizedNotes(owner);
+        if (notes.isEmpty()) return new Analysis(0, false);
+        var input = context(owner, today, notes);
+        input.put("previousSuggestions", db.readInTenant(owner, sql -> sql.queryForList("""
+                select s.title, s.state from app.workspace_task_suggestions s
+                join app.notes n on n.id = s.source_note_id and n.owner_id = s.owner_id
+                left join app.notebooks b on b.id = n.notebook_id and b.owner_id = n.owner_id
+                where s.owner_id = ? and
+                """ + NOTE_ACCESS + " order by s.created_at desc limit 40", owner)));
+
+        LlmClient model = models.getIfAvailable();
+        if (model == null) throw new ApiException(503, "CHIEF_MODEL_UNAVAILABLE", "幕僚长模型暂时不可用");
+        JsonNode proposed;
+        try {
+            String response = model.complete(prompt, mapper.writeValueAsString(input)).text().strip();
+            if (response.startsWith("```") && response.endsWith("```") && response.indexOf('\n') > 0) {
+                response = response.substring(response.indexOf('\n') + 1, response.length() - 3).strip();
+            }
+            proposed = mapper.readTree(response);
+        } catch (JsonProcessingException | LlmUnavailableException error) {
+            throw new ApiException(503, "CHIEF_ANALYSIS_FAILED", "幕僚长暂时无法完成分析，请稍后重试");
+        }
+        if (proposed == null || !proposed.isArray()) {
+            throw new ApiException(502, "CHIEF_INVALID_RESULT", "幕僚长没有返回有效的候选清单，请重试");
+        }
+        var sources = new HashMap<String, String>();
+        notes.forEach(note -> sources.put(note.get("id").toString(), (String) note.get("body")));
+        int added = db.inTenant(owner, sql -> {
+            var known = new HashSet<String>();
+            sql.queryForList("select title from app.workspace_tasks where owner_id = ?", String.class, owner)
+                    .forEach(title -> known.add(titleKey(title)));
+            int saved = 0;
+            for (JsonNode item : proposed) {
+                if (saved >= 5) break;
+                String title = field(item, "title", 200);
+                String reason = field(item, "reason", 500);
+                String evidence = field(item, "evidence", 240);
+                String noteId = field(item, "noteId", 36);
+                String body = sources.get(noteId);
+                String normalized = titleKey(title);
+                if (normalized.isEmpty() || normalized.length() > 200 || reason.isEmpty() || evidence.isEmpty() || body == null
+                        || !body.contains(evidence) || !known.add(normalized)) continue;
+                saved += sql.update("""
+                        insert into app.workspace_task_suggestions
+                            (id, owner_id, source_note_id, title, title_key, reason, evidence)
+                        select ?, n.owner_id, n.id, ?, ?, ?, ?
+                        from app.notes n left join app.notebooks b on b.id = n.notebook_id and b.owner_id = n.owner_id
+                        where n.owner_id = ? and n.id = ? and strpos(n.body, ?) > 0 and
+                        """ + NOTE_ACCESS + " on conflict (owner_id, title_key) do nothing",
+                        UUID.randomUUID(), title, normalized, reason, evidence, owner, UUID.fromString(noteId), evidence);
+            }
+            return saved;
+        });
+        return new Analysis(added, true);
+    }
+
+    List<Map<String, Object>> authorizedNotes(UUID owner) {
+        return db.readInTenant(owner, sql -> sql.queryForList("""
+                select n.id, n.title, left(n.body, 3000) as body, n.updated_at
+                from app.notes n left join app.notebooks b on b.id = n.notebook_id and b.owner_id = n.owner_id
+                where n.owner_id = ? and
+                """ + NOTE_ACCESS + " order by n.updated_at desc, n.id limit 12", owner));
+    }
+
+    Map<String, Object> context(UUID owner, LocalDate today, List<Map<String, Object>> notes) {
+        var context = db.readInTenant(owner, sql -> Map.of(
+                "tasks", sql.queryForList("""
+                        select title, status, due_on, estimated_minutes from app.workspace_tasks where owner_id = ?
+                        order by (status = 'done'), due_on nulls last, created_at desc limit 60
+                        """, owner),
+                "calendar", sql.queryForList("""
+                        select title, starts_at, ends_at, all_day from app.workspace_events
+                        where owner_id = ? and ends_at > ? and starts_at < ? order by starts_at limit 40
+                        """, owner, today.atStartOfDay(), today.plusDays(14).atStartOfDay())));
+        var input = new HashMap<String, Object>(context);
+        input.put("today", today);
+        input.put("notes", notes);
+        input.put("confirmedProfile", memory.available(owner, today).stream()
+                .filter(entry -> "confirmed".equals(entry.state())).limit(16).map(UserMemory.Entry::content).toList());
+
+        return input;
+    }
+
+    public void resolve(UUID owner, UUID id, boolean accept) {
+        db.inTenant(owner, sql -> {
+            var items = sql.query("select s.*, n.title as note_title " + SOURCED + " and s.id = ? for update of s",
+                    SUGGESTION, owner, id);
+            if (items.isEmpty()) throw new ApiException(404, "SUGGESTION_UNAVAILABLE", "这条建议已处理或笔记来源已不可用");
+            Suggestion item = items.getFirst();
+            if (accept) {
+                boolean exists = sql.queryForList("select title from app.workspace_tasks where owner_id = ?", String.class, owner)
+                        .stream().anyMatch(title -> titleKey(title).equals(titleKey(item.title())));
+                if (!exists) sql.update("""
+                        insert into app.workspace_tasks(id, owner_id, title, description) values (?, ?, ?, ?)
+                        """, UUID.randomUUID(), owner, item.title(), item.reason());
+            }
+            sql.update("update app.workspace_task_suggestions set state = ? where id = ? and owner_id = ?",
+                    accept ? "accepted" : "dismissed", id, owner);
+            return null;
+        });
+    }
+
+    private static String titleKey(String title) {
+        return title.toLowerCase(Locale.ROOT).replaceAll("[\\p{P}\\s]", "");
+    }
+
+    private static String field(JsonNode node, String key, int max) {
+        JsonNode value = node.path(key);
+        String text = value.isTextual() ? value.asText().strip() : "";
+        return text.length() <= max && text.indexOf(0) < 0 ? text : "";
+    }
+}
