@@ -43,7 +43,7 @@ public class NoteMemoryWorker {
                     jobs.complete(job, List.of());
                     return;
                 }
-                var result = client.post().uri("/v1/note-memory").header("X-Owner-Id", job.owner().toString())
+                var result = client.post().uri("/internal/profile-analysis/note").header("X-Owner-Id", job.owner().toString())
                         .headers(headers -> accountKeys.forward(headers, job.owner()))
                         .body(input.get()).retrieve().body(Result.class);
                 if (result == null || result.entries() == null) throw new IllegalStateException("Missing memory result");

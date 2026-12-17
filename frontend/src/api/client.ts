@@ -1,7 +1,3 @@
-/** 后端 API 客户端。token 存 sessionStorage（关掉标签页即失效）。 */
-
-const TOKEN_KEY = 'notes-agent.token';
-
 export class ApiRequestError extends Error {
   readonly code: string;
   readonly status: number;
@@ -13,29 +9,25 @@ export class ApiRequestError extends Error {
   }
 }
 
-export function getToken(): string | null {
-  return sessionStorage.getItem(TOKEN_KEY);
+export function notifySessionChange() {
+  localStorage.setItem('notes-agent.session-change', String(Date.now()));
 }
 
-export function setToken(token: string | null): void {
-  if (token === null) {
-    sessionStorage.removeItem(TOKEN_KEY);
-  } else {
-    sessionStorage.setItem(TOKEN_KEY, token);
-  }
+export function watchSession() {
+  const sync = (event: StorageEvent) => {
+    if (event.key === 'notes-agent.session-change') window.location.reload();
+  };
+  window.addEventListener('storage', sync);
+  return () => window.removeEventListener('storage', sync);
 }
 
-/** 统一请求：补 Authorization、统一错误体解析。 */
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
   if (init.body !== undefined && !(init.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
   }
-  const token = getToken();
-  if (token !== null) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
+  headers.set('X-Notes-Session', 'cookie');
 
   const response = await fetch(path, { ...init, headers });
 
@@ -48,6 +40,9 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!response.ok) {
     const body = (parsed ?? {}) as { code?: string; message?: string };
+    if (response.status === 401 && body.code === 'AUTH_REQUIRED' && !path.startsWith('/api/auth/')) {
+      window.location.reload();
+    }
     throw new ApiRequestError(
       response.status,
       body.code ?? 'UNKNOWN',
@@ -58,10 +53,10 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const isDialogueStage = (value: unknown): value is DialogueStage =>
-  value === 'planner' || value === 'node' || value === 'compression'
+  value === 'planner' || value === 'profile_recall' || value === 'node' || value === 'compression'
   || value === 'web_search' || value === 'search_notes' || value === 'read_notes' || value === 'lookup_prerequisite'
   || value === 'search_library' || value === 'read_library';
-type ModelStage = 'planner' | 'node' | 'compression';
+type ModelStage = 'planner' | 'profile_recall' | 'node' | 'compression';
 export type DialogueToolStage = 'web_search' | 'search_notes' | 'read_notes' | 'lookup_prerequisite'
   | 'search_library' | 'read_library';
 export type DialogueStage = ModelStage | DialogueToolStage;
@@ -144,9 +139,8 @@ export async function respondToDialogue(text: string, conversationId: string | u
                                         nodeModel?: NodeModelSettings, planning?: boolean,
                                         onPreview?: (delta: string | null) => void,
                                         onReasoning?: (text: string) => void): Promise<DialogueReply> {
-  const token = getToken();
   const headers = new Headers({ Accept: 'text/event-stream', 'Content-Type': 'application/json' });
-  if (token !== null) headers.set('Authorization', `Bearer ${token}`);
+  headers.set('X-Notes-Session', 'cookie');
   const response = await fetch('/api/conversations/respond/stream', {
     method: 'POST',
     headers,
@@ -208,7 +202,7 @@ export type StudyResult = {
 // ---------- 接口 ----------
 
 export const login = (username: string, password: string) =>
-  api<{ token: string; user: { id: string; username: string } }>('/api/auth/login', {
+  api<{ expiresAt: string; user: { id: string; username: string } }>('/api/auth/login', {
     method: 'POST',
     body: JSON.stringify({ username, password }),
   });
@@ -329,14 +323,13 @@ export type TeachStreamHandlers = {
  * 流式讲解（SSE）。
  *
  * delta 用于预览，done 提供校验并提交后的正式讲解。
- * 不用 EventSource：它无法带 Authorization 头。
+ * 用 fetch 发送带会话标记的 POST 请求。
  */
 export async function teachStream(
   termId: string, handlers: TeachStreamHandlers, conversationId?: string, nodeModel?: NodeModelSettings, reteach = false,
 ): Promise<void> {
-  const token = getToken();
   const headers = new Headers({ Accept: 'text/event-stream', 'Content-Type': 'application/json' });
-  if (token !== null) headers.set('Authorization', `Bearer ${token}`);
+  headers.set('X-Notes-Session', 'cookie');
   const response = await fetch(`/api/terms/${termId}/teach/stream`, {
     method: 'POST',
     headers,
@@ -713,7 +706,7 @@ export const retryLibraryFile = (id: string) => api<void>(`/api/library/${id}/re
 export const deleteLibraryFile = (id: string) => api<void>(`/api/library/${id}`, { method: 'DELETE' });
 
 export async function libraryFileUrl(id: string): Promise<string> {
-  const response = await fetch(`/api/library/${id}/file`, { headers: { Authorization: `Bearer ${getToken() ?? ''}` } });
+  const response = await fetch(`/api/library/${id}/file`, { headers: { 'X-Notes-Session': 'cookie' } });
   if (!response.ok) throw new ApiRequestError(response.status, 'LIBRARY_DOWNLOAD', '无法读取该文件');
   return URL.createObjectURL(await response.blob());
 }
@@ -725,10 +718,7 @@ export async function uploadNoteImage(file: File): Promise<{ id: string; url: st
   const form = new FormData();
   form.append('file', file);
   const headers = new Headers();
-  const token = getToken();
-  if (token !== null) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
+  headers.set('X-Notes-Session', 'cookie');
   const response = await fetch('/api/notes/images', { method: 'POST', headers, body: form });
   const text = await response.text();
   const parsed = text === '' ? null : (JSON.parse(text) as unknown);
@@ -742,10 +732,7 @@ export async function uploadNoteImage(file: File): Promise<{ id: string; url: st
 /** 带鉴权拉图片字节（不把 token 放进 URL，避免进日志/历史）。 */
 export async function fetchNoteImageBlob(url: string): Promise<string> {
   const headers = new Headers();
-  const token = getToken();
-  if (token !== null) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
+  headers.set('X-Notes-Session', 'cookie');
   const response = await fetch(url, { headers });
   if (!response.ok) {
     throw new ApiRequestError(response.status, 'IMAGE_FETCH_FAILED', `HTTP ${response.status}`);

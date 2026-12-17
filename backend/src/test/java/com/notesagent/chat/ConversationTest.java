@@ -12,10 +12,24 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.notesagent.auth.AccountModelKeys;
 import com.notesagent.auth.PasswordHasher;
 import com.notesagent.auth.UserRepository;
 import com.notesagent.support.PythonWorkflowTestContainer;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -68,6 +82,8 @@ class ConversationTest {
     private com.notesagent.ask.AskService studyAnswers;
     @Autowired
     private UserMemory userMemory;
+    @Autowired
+    private DialogueProfileJobs profileJobs;
 
     @Autowired
     private com.notesagent.notes.NoteRepository notes;
@@ -135,7 +151,9 @@ class ConversationTest {
             if (!manual) {
                 assertThat(card.at("/plan/studyHandoffId").asText()).isEqualTo(handoff.toString());
             } else {
-                org.mockito.Mockito.verifyNoInteractions(gateway);
+                org.mockito.Mockito.verify(gateway).enqueueProfileAnalysis(
+                        owner, message, LocalDate.now(ZoneOffset.UTC));
+                org.mockito.Mockito.verifyNoMoreInteractions(gateway);
             }
             com.notesagent.tenant.TenantContext.set(owner);
             service.stream(conversation, message, null, "UTC", null, manual);
@@ -305,6 +323,119 @@ class ConversationTest {
     }
 
     @Test
+    void dialogueReplyFinishesWhileProfileAnalysisIsStillRunning() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        UUID conversation = UUID.fromString(createConversation(token));
+        UUID previous = UUID.randomUUID();
+        UUID message = UUID.randomUUID();
+        String earlier = "整章一起复习时一直拖着";
+        String text = "今天先做一题就开始了";
+        String analysis = "复习任务较大时，先做一道题有助于开始";
+        conversations.appendMessage(owner, conversation, previous, "you", earlier, null);
+        conversations.appendMessage(owner, conversation, message, "you", text, null);
+
+        var foregroundEntered = new CountDownLatch(1);
+        var backgroundEntered = new CountDownLatch(1);
+        var releaseAnalysis = new CountDownLatch(1);
+        var capturedNode = new AtomicReference<JsonNode>();
+        var capturedAnalysis = new AtomicReference<JsonNode>();
+        var analysisCalls = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try (var requests = Executors.newVirtualThreadPerTaskExecutor()) {
+            server.setExecutor(requests);
+            server.createContext("/internal/teaching/dialogue", exchange -> {
+                try (exchange) {
+                    capturedNode.set(objectMapper.readTree(exchange.getRequestBody()));
+                    foregroundEntered.countDown();
+                    if (!await(backgroundEntered)) {
+                        exchange.sendResponseHeaders(504, -1);
+                        return;
+                    }
+                    writeJson(exchange, """
+                            {"action":"reply","answer":"可以继续用一道小题启动。",
+                             "discussion":{"originalQuestion":"今天先做一题就开始了"},
+                             "memorySignal":{"kind":"interest","content":"过时的节点画像","evidence":"今天先做一题就开始了"}}
+                            """);
+                }
+            });
+            server.createContext("/internal/profile-analysis/dialogue", exchange -> {
+                try (exchange) {
+                    analysisCalls.incrementAndGet();
+                    capturedAnalysis.set(objectMapper.readTree(exchange.getRequestBody()));
+                    backgroundEntered.countDown();
+                    if (!await(releaseAnalysis)) {
+                        exchange.sendResponseHeaders(504, -1);
+                        return;
+                    }
+                    var signal = objectMapper.createObjectNode().put("kind", "tendency").put("basis", "contextual_pattern")
+                            .put("content", analysis).put("evidence", text);
+                    signal.putObject("inference").put("topic", "复习怎样开始").putArray("supporting")
+                            .addObject().put("messageId", previous.toString()).put("quote", earlier);
+                    writeJson(exchange, objectMapper.writeValueAsString(Map.of("memorySignals", java.util.List.of(signal),
+                            "diagnostics", Map.of("proposed", 1, "accepted", 1, "rejected", 0))));
+                }
+            });
+            server.start();
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            var keys = org.mockito.Mockito.mock(AccountModelKeys.class);
+            var gateway = new DialogueService(preferences, learningEvidence, conversations, objectMapper, studyData,
+                    studySessions, studyAnswers, userMemory, null, keys, profileJobs, true, baseUrl, 10, "test-token");
+            var worker = new DialogueProfileWorker(profileJobs, keys, baseUrl, 10, "test-token");
+            try {
+                var reply = requests.submit(() -> gateway.respondToMessage(owner, conversation, null, message, text,
+                        "UTC", null, null, null));
+                assertThat(await(foregroundEntered)).isTrue();
+                var analysisJob = requests.submit(worker::poll);
+                assertThat(reply.get(5, TimeUnit.SECONDS)).containsEntry("answer", "可以继续用一道小题启动。");
+                assertThat(analysisJob.isDone()).isFalse();
+                assertThat(capturedNode.get().has("profileSources")).isFalse();
+                assertThat(capturedAnalysis.get().path("sourceMessageId").asText()).isEqualTo(message.toString());
+                assertThat(capturedAnalysis.get().path("profileSources").get(0).path("id").asText())
+                        .isEqualTo(previous.toString());
+                assertThat(objectMapper.valueToTree(userMemory.settings(owner)).path("entries")).isEmpty();
+
+                releaseAnalysis.countDown();
+                analysisJob.get(5, TimeUnit.SECONDS);
+                profileJobs.enqueue(owner, message, LocalDate.now(ZoneOffset.UTC));
+                worker.poll();
+                assertThat(analysisCalls).hasValue(1);
+
+                mvc.perform(get("/api/user-memory").header("Authorization", "Bearer " + token))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.entries.length()").value(1))
+                        .andExpect(jsonPath("$.entries[0].content").value(analysis))
+                        .andExpect(jsonPath("$.entries[0].state").value("candidate"))
+                        .andExpect(jsonPath("$.entries[0].sourceMessageId").value(message.toString()));
+                var diagnostics = tenantJdbc.readInTenant(owner, sql -> sql.queryForMap("""
+                        select outcome, (diagnostics->>'applied')::int as applied
+                        from app.dialogue_profile_jobs where message_id = ? and owner_id = ?
+                        """, message, owner));
+                assertThat(diagnostics).containsEntry("outcome", "saved").containsEntry("applied", 1);
+            } finally {
+                releaseAnalysis.countDown();
+                server.stop(0);
+            }
+        }
+    }
+
+    private static boolean await(CountDownLatch latch) {
+        try {
+            return latch.await(8, TimeUnit.SECONDS);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static void writeJson(HttpExchange exchange, String body) throws IOException {
+        byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(200, payload.length);
+        exchange.getResponseBody().write(payload);
+    }
+
+    @Test
     void detachedNoteTurnIsRestoredAndReplayingTheOriginalMessageDoesNotGenerateAgain() throws Exception {
         UUID owner = UUID.randomUUID();
         String token = login(owner);
@@ -350,6 +481,7 @@ class ConversationTest {
                 }
                 byte[] reply = """
                         {"stage":"planner"}
+                        {"stage":"profile_recall"}
                         {"stage":"node"}
                         {"result":{"action":"workflow","studyAction":"note_conversation","notebookName":"自省","usage":[]}}
                         """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -359,7 +491,8 @@ class ConversationTest {
         });
         server.start();
         var gateway = new DialogueService(preferences, learningEvidence, conversations, objectMapper, studyData,
-                studySessions, studyAnswers, userMemory, null, org.mockito.Mockito.mock(com.notesagent.auth.AccountModelKeys.class), true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
+                studySessions, studyAnswers, userMemory, null, org.mockito.Mockito.mock(AccountModelKeys.class),
+                org.mockito.Mockito.mock(DialogueProfileJobs.class), true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
         var service = new DialogueTurns(tenantJdbc, gateway,
                 new com.notesagent.notes.NoteDraftService(port, notes, terms, steps, draftOperations, conversations),
                 objectMapper, goals, conversations);
@@ -375,7 +508,8 @@ class ConversationTest {
                     .andExpect(jsonPath(task + ".state").value("running"))
                     .andExpect(jsonPath(task + ".stage").value("note"))
                     .andExpect(jsonPath(task + ".stages[0]").value("planner"))
-                    .andExpect(jsonPath(task + ".stages[1]").value("node"))
+                    .andExpect(jsonPath(task + ".stages[1]").value("profile_recall"))
+                    .andExpect(jsonPath(task + ".stages[2]").value("node"))
                     .andExpect(jsonPath(task + ".elapsedMs").isNumber());
             com.notesagent.tenant.TenantContext.set(owner);
             service.stream(conversation, message, null, "UTC");
@@ -454,7 +588,8 @@ class ConversationTest {
         com.notesagent.tenant.TenantContext.set(owner);
         try {
             var gateway = new DialogueService(preferences, learningEvidence, conversations, objectMapper, studyData,
-                    studySessions, studyAnswers, userMemory, null, org.mockito.Mockito.mock(com.notesagent.auth.AccountModelKeys.class), true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
+                    studySessions, studyAnswers, userMemory, null, org.mockito.Mockito.mock(AccountModelKeys.class),
+                    org.mockito.Mockito.mock(DialogueProfileJobs.class), true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
             var reply = gateway.respond(conversation, session, "线程和进程有什么关系");
             assertThat(reply).containsEntry("answer", "线程属于进程。");
             assertThat(reply).containsEntry("approach", "先定位线程所在的进程。");

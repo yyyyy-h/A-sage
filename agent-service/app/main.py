@@ -16,7 +16,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import note_memory, note_tool, profile_graph, prompts, service, tool_harness
+from . import note_memory, note_tool, profile_analysis, profile_graph, prompts, service, tool_harness
 from .contract import AgentRequest, AgentResponse
 from .embedding import EmbeddingUnavailable, SiliconFlowEmbedding
 from .provider import LlmProvider, LlmUnavailable
@@ -107,7 +107,25 @@ def summarize_note_for_index(req: NoteIndexRequest, provider: LlmProvider = Depe
     return {"summary": summary}
 
 
+@app.post("/internal/profile-analysis/dialogue", dependencies=[Depends(gateway_owner)])
+def analyze_dialogue_profile(req: profile_analysis.DialogueAnalysisRequest,
+                             provider: LlmProvider = Depends(get_provider)) -> profile_analysis.DialogueAnalysisResult:
+    try:
+        return profile_analysis.analyze_dialogue(req, provider)
+    except LlmUnavailable as error:
+        cause = error.__cause__
+        if isinstance(cause, httpx.HTTPStatusError):
+            log.warning("Dialogue profile analysis failed with upstream HTTP %s", cause.response.status_code)
+        else:
+            log.warning("Dialogue profile analysis failed (%s)", type(cause or error).__name__)
+        raise HTTPException(503, "对话画像更新暂不可用") from None
+    except ValueError:
+        log.warning("Dialogue profile analysis result did not pass validation")
+        raise HTTPException(503, "对话画像更新暂不可用") from None
+
+
 @app.post("/v1/note-memory", dependencies=[Depends(gateway_owner)])
+@app.post("/internal/profile-analysis/note", dependencies=[Depends(gateway_owner)])
 def extract_note_memory(req: note_memory.NoteMemoryRequest,
                         provider: LlmProvider = Depends(get_provider)) -> note_memory.NoteMemoryResult:
     try:

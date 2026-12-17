@@ -61,8 +61,29 @@ class AuthFlowTest {
                         .content("{\"username\":\"%s\",\"password\":\"%s\"}".formatted(username, password)))
                 .andExpect(status().isOk())
                 .andReturn();
-        return objectMapper.readTree(result.getResponse().getContentAsString())
-                .get("token").asText();
+        var body = objectMapper.readTree(result.getResponse().getContentAsString());
+        var expiry = java.time.Instant.parse(body.get("expiresAt").asText());
+        assertThat(java.time.Duration.between(java.time.Instant.now(), expiry).toSeconds())
+                .isBetween(604740L, 604800L);
+        return body.get("token").asText();
+    }
+
+    @Test
+    void browserSessionSurvivesNewRequestsAndRequiresExplicitHeader() throws Exception {
+        String username = createUser("cookie_login");
+        var result = mvc.perform(post("/api/auth/login").header("X-Notes-Session", "cookie")
+                .contentType(APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(java.util.Map.of("username", username, "password", PASSWORD))))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(result.getHeader("Set-Cookie")).contains("HttpOnly", "SameSite=Strict", "Max-Age=604800", "Path=/api");
+        assertThat(objectMapper.readTree(result.getContentAsString()).has("token")).isFalse();
+        var cookie = result.getCookie("notes_session");
+        mvc.perform(get("/api/auth/me").cookie(cookie)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/auth/me").cookie(cookie).header("X-Notes-Session", "cookie")).andExpect(status().isOk());
+        var logout = mvc.perform(post("/api/auth/logout").cookie(cookie).header("X-Notes-Session", "cookie"))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(logout.getHeader("Set-Cookie")).contains("Max-Age=0");
+        mvc.perform(get("/api/auth/me").cookie(cookie).header("X-Notes-Session", "cookie")).andExpect(status().isUnauthorized());
     }
 
     @Test

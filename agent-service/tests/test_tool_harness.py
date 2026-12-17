@@ -60,7 +60,7 @@ def test_dialogue_web_search_sends_only_public_query_and_reuses_evidence(monkeyp
     stages = []
     result = respond(req, model, harness=Harness(model, on_stage=stages.append),
                      web_search=configured_web_search(DeepSeekProvider("test-key")))
-    assert stages == ["node", "web_search", f"web_search:{status}:{int(status == 'ok')}", "node"]
+    assert stages == ["context:0:0", "node", "web_search", f"web_search:{status}:{int(status == 'ok')}", "node"]
     assert json.loads(model.inputs[0])["can_search_web"]
     second = json.loads(model.inputs[1])
     assert not second["can_search_web"]
@@ -221,7 +221,7 @@ def test_dialogue_date_only_note_search_passes_calendar_and_timestamps(monkeypat
     stages = []
     result = respond(req, model, Harness(model, on_stage=stages.append),
                      note_search=lambda query: harness.lookup("search_notes", query))
-    assert stages == ["node", "search_notes", "search_notes:ok:1", "node"]
+    assert stages == ["context:0:0", "node", "search_notes", "search_notes:ok:1", "node"]
     assert result.approach == "按创建日期归纳。"
     assert json.loads(model.inputs[0])["note_search_calendar"]["today"] == "2026-12-01"
     supplied = json.loads(model.inputs[1])["note_search"]

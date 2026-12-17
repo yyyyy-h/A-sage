@@ -739,6 +739,7 @@ button.ghost {
   border-inline-start: 1px solid var(--border);
 }
 
+.thinking-step-time { margin-inline-start: 8px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .thinking-step-title { color: var(--text); }
 .thinking-step-title[aria-current] {
   font-weight: 600;

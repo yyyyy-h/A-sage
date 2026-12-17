@@ -4,7 +4,7 @@ import type { HarnessCall } from '../api/client';
 const format = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const tokens = (value: number) => format.format(value);
 const roleLabels: Record<HarnessCall['role'], string> = {
-  planner: '对话规划 Agent', node: '节点 Agent', compression: '历史压缩',
+  planner: '对话规划 Agent', profile_recall: '相关记忆筛选', node: '节点 Agent', compression: '历史压缩',
   intent: '学习意图识别', note: '笔记草稿生成', study_plan: '学习路径规划',
 };
 

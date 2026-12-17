@@ -1,3 +1,4 @@
+import ChoiceMenu from '../components/ChoiceMenu';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, FileText, Folder, Search, Upload, Download } from 'lucide-react';
 import {
@@ -394,14 +395,12 @@ export default function LibraryView({ id, page, folder, onSelect, onLogout }: {
               </button>
             </header>
             <div className="collection-file-controls">
-            <label className="document-library-location">
-              所在文件夹
-              <select aria-label="所在文件夹" value={current.folderId ?? ''} disabled={moving}
-                      onChange={(event) => void moveFile(current, event.target.value)}>
-                <option value="">未归类</option>
-                {tree.map((item) => <option key={item.id} value={item.id}>{item.path}</option>)}
-              </select>
-            </label>
+              <div className="document-library-location">
+                所在文件夹
+                <ChoiceMenu label="所在文件夹" value={current.folderId ?? ''} disabled={moving}
+                  options={[{ value: '', label: '未归类' }, ...tree.map((item) => ({ value: item.id, label: item.path }))]}
+                  onChange={(folderId) => void moveFile(current, folderId)} />
+              </div>
               {current.status === 'failed' && <button type="button" className="ghost" onClick={() => void changeFile(current, 'retry')}>重试解析</button>}
               <button type="button" className="ghost" onClick={() => setRemoving(true)}>删除</button>
             </div>

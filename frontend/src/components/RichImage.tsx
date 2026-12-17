@@ -1,13 +1,7 @@
 import { useEffect, useState } from 'react';
 import { fetchNoteImageBlob } from '../api/client';
 
-/**
- * 富文本里的图片：仍然**带 Bearer 拉字节**再渲染。
- *
- * 为什么不直接 `<img src="/api/notes/images/x">`：
- * 图片接口要求 Authorization 头，而 `<img>` 带不了头。
- * 这里用 fetch + objectURL，token 就不会落到 URL / 日志里。
- */
+/** 通过带会话标记的 fetch 加载受保护的笔记图片。 */
 export default function RichImage({ src, alt }: { src: string; alt?: string }) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);

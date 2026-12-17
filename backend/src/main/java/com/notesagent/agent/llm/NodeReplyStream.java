@@ -36,7 +36,7 @@ public final class NodeReplyStream {
                 if (preview != null && event.path("reset").asBoolean()) preview.accept(null);
                 String stage = event.path("stage").asText();
                 switch (stage) {
-                    case "planner", "node", "compression", "web_search", "search_notes", "read_notes",
+                    case "planner", "profile_recall", "node", "compression", "web_search", "search_notes", "read_notes",
                             "search_library", "read_library",
                             "lookup_prerequisite" -> progress.accept(stage);
                     default -> {

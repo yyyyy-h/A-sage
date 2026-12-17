@@ -56,7 +56,6 @@ function mockFetch(handlers: Handler[]) {
 
 describe('App（聊天式）', () => {
   it('在标题区显示对话名称，并从右侧导航跳到某条提问', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     mockFetch([
       ['GET', '/api/conversations/c1/messages', { items: [
         { id: 'one', role: 'you', content: '第一条问题', meta: null },
@@ -65,7 +64,7 @@ describe('App（聊天式）', () => {
       ['GET', '/api/conversations/c1', { currentSessionId: null }],
       ['GET', '/api/conversations', { items: [{ id: 'c1', title: '回看讨论' }], total: 1 }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     expect(await screen.findByRole('heading', { name: '回看讨论' })).toBeInTheDocument();
     const scroll = screen.getByRole('region', { name: '对话消息' });
     const scrollTo = vi.fn();
@@ -84,12 +83,12 @@ describe('App（聊天式）', () => {
   });
 
   afterEach(() => {
+    localStorage.removeItem('notes-agent.token');
     cleanup();
     vi.unstubAllGlobals();
   });
 
   it('从知识库附加文件，将引用保存在消息上并可打开正确页码', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const file = { id: 'f1', name: '练习课件.pdf', mime: 'application/pdf', status: 'ready',
       size: 1024, pageCount: 3, createdAt: '2026-12-04T00:00:00Z' };
     const ref = { fileId: file.id, name: file.name, page: 2 };
@@ -105,7 +104,7 @@ describe('App（聊天式）', () => {
         action: 'reply', answer: '读到了第二页。', libraryReferences: [ref],
       })],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     expect(await screen.findByRole('heading', { name: '学习资料' })).toBeInTheDocument();
     const options = screen.getByRole('button', { name: '对话选项' });
     await waitFor(() => expect(options).toBeEnabled());
@@ -123,7 +122,6 @@ describe('App（聊天式）', () => {
   });
 
   it.each(['files', 'items'] as const)('粘贴文件（%s）后可作为附件发送，纯文本仍能正常粘贴', async (clipboardField) => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     window.history.replaceState(null, '', '/chat/c1');
     const file = { id: 'f1', name: '学习资料.pdf', mime: 'application/pdf', status: 'ready',
       size: 9, pageCount: 1, createdAt: '2026-12-04T00:00:00Z' };
@@ -135,7 +133,7 @@ describe('App（聊天式）', () => {
       ['POST', '/api/conversations/c1/messages', { id: 'saved-turn' }],
       ['POST', '/api/conversations/respond/stream', () => dialogueStream({ action: 'reply', answer: '已读取附件。' })],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     await waitFor(() => expect(screen.getByRole('button', { name: '对话选项' })).toBeEnabled());
     const composer = screen.getByRole('textbox', { name: '学习消息' });
     expect(fireEvent.paste(composer, { clipboardData: { files: [], getData: () => '请总结' } })).toBe(true);
@@ -155,7 +153,6 @@ describe('App（聊天式）', () => {
   });
 
   it('恢复历史消息的图片附件时使用缩略图，点开留在对话内', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     window.history.replaceState(null, '', '/chat/c1');
     const revoke = vi.fn();
     vi.stubGlobal('URL', class extends URL {
@@ -171,11 +168,11 @@ describe('App（聊天式）', () => {
       }] }],
       ['GET', '/api/library/f1/file', {}],
     ]);
-    const app = render(<App />);
+    const app = render(<App initialSession />);
     const thumbnail = await screen.findByRole('img', { name: '截图.PNG' });
     expect(thumbnail).toHaveAttribute('src', 'blob:attachment-image');
     expect(new Headers(fetchMock.mock.calls.find(([url]) => String(url).endsWith('/f1/file'))?.[1]?.headers)
-      .get('Authorization')).toBe('Bearer t-1');
+      .get('X-Notes-Session')).toBe('cookie');
     fireEvent.click(screen.getByRole('button', { name: '查看图片 截图.PNG' }));
     const dialog = screen.getByLabelText('图片预览 截图.PNG', { selector: 'dialog' });
     dialog.setAttribute('open', '');
@@ -188,7 +185,6 @@ describe('App（聊天式）', () => {
   });
 
   it('知识库可以浏览子文件夹并把历史文件移到未归类', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     window.history.replaceState(null, '', '/library?folder=old');
     const folders = [
       { id: 'study', parentId: null, name: '课程' },
@@ -209,12 +205,13 @@ describe('App（聊天式）', () => {
         return { ...file, folderId: null };
       }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     expect(await screen.findByRole('button', { name: '旧材料' })).toHaveAttribute('aria-current', 'page');
     fireEvent.click(await screen.findByRole('button', { name: /历史文件.txt/ }));
-    const select = await screen.findByRole('combobox', { name: '所在文件夹' });
-    expect(screen.getByRole('option', { name: '课程 / 旧材料' })).toHaveValue('old');
-    fireEvent.change(select, { target: { value: '' } });
+    const menuTrigger = await screen.findByRole('button', { name: '所在文件夹' });
+    fireEvent.click(menuTrigger);
+    expect(screen.getByRole('menuitemradio', { name: '课程 / 旧材料', checked: true })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitemradio', { name: '未归类' }));
     await waitFor(() => expect(window.location.search).toBe('?folder=unfiled'));
     const call = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/f1/folder') && init?.method === 'PATCH');
     expect(JSON.parse(String(call?.[1]?.body))).toEqual({ folderId: null });
@@ -223,7 +220,6 @@ describe('App（聊天式）', () => {
 
   it('直接打开历史对话地址，前进后退能恢复对话和笔记', async () => {
     window.history.replaceState(null, '', '/chat/older');
-    sessionStorage.setItem('notes-agent.token', 't-1');
     sessionStorage.setItem('notes-agent.activeConversation', 'c1');
     const note = { id: 'n1', title: '实验记录', body: '笔记正文', bodyFormat: 'markdown', status: 'active',
       source: 'user', termId: null, notebookId: null, updatedAt: '2026-12-04T00:00:00Z' };
@@ -236,7 +232,7 @@ describe('App（聊天式）', () => {
       ['GET', '/api/notes', { items: [] }],
       ['GET', '/api/notes/n1', note],
     ]);
-    const app = render(<App />);
+    const app = render(<App initialSession />);
     expect(await screen.findByRole('heading', { name: '较早的对话' })).toBeInTheDocument();
     expect(window.location.pathname).toBe('/chat/older');
     fireEvent.click(await screen.findByRole('button', { name: note.title }));
@@ -248,18 +244,17 @@ describe('App（聊天式）', () => {
     expect(await screen.findByText('笔记正文')).toBeInTheDocument();
     expect(window.location.pathname).toBe('/notes/n1');
     app.unmount();
-    render(<App />);
+    render(<App initialSession />);
     expect(await screen.findByText('笔记正文')).toBeInTheDocument();
   });
 
   it('收起对话边栏时保留草稿，并在刷新后记住桌面布局', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     mockFetch([
       ['GET', '/api/conversations/c1/messages', { items: [] }],
       ['GET', '/api/conversations/c1', { currentSessionId: null }],
       ['GET', '/api/conversations', { items: [{ id: 'c1', title: '讨论' }], total: 1 }],
     ]);
-    const app = render(<App />);
+    const app = render(<App initialSession />);
     await screen.findByRole('heading', { name: '讨论' });
     const composer = screen.getByRole('textbox', { name: '学习消息' });
     await waitFor(() => expect(composer).toBeEnabled());
@@ -271,7 +266,7 @@ describe('App（聊天式）', () => {
     expect(screen.getByRole('button', { name: '展开对话边栏' })).toHaveFocus();
 
     app.unmount();
-    render(<App />);
+    render(<App initialSession />);
     await screen.findByRole('heading', { name: '讨论' });
     fireEvent.click(screen.getByRole('button', { name: '展开对话边栏' }));
     expect(screen.getByRole('complementary', { name: '学习对话' })).toBeVisible();
@@ -279,7 +274,6 @@ describe('App（聊天式）', () => {
   });
 
   it('手机端默认折叠对话列表，并可从标题旁打开或收起', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     vi.stubGlobal('matchMedia', (query: string) => ({
       matches: query === '(max-width: 720px)', addEventListener: vi.fn(), removeEventListener: vi.fn(),
     }));
@@ -288,7 +282,7 @@ describe('App（聊天式）', () => {
       ['GET', '/api/conversations/c1', { currentSessionId: null }],
       ['GET', '/api/conversations', { items: [{ id: 'c1', title: '讨论' }], total: 1 }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     await screen.findByRole('heading', { name: '讨论' });
     const toggle = screen.getByRole('button', { name: '展开对话边栏' });
     fireEvent.click(toggle);
@@ -300,13 +294,12 @@ describe('App（聊天式）', () => {
   });
 
   it('未登录时显示登录表单', () => {
-    render(<App />);
+    render(<App initialSession={false} />);
     expect(screen.getByRole('button', { name: '登录' })).toBeInTheDocument();
     expect(screen.getByText(/注册已关闭/)).toBeInTheDocument();
   });
 
   it('可从聊天顶部修改已保存的跨会话学习偏好', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const fetchMock = mockFetch([
       ['GET', '/api/learning-preferences', { structure: '', examples: '', pace: '' }],
       ['GET', '/api/learning-preferences/suggestions', [{
@@ -314,7 +307,7 @@ describe('App（聊天式）', () => {
       }]],
       ['PUT', '/api/learning-preferences', { structure: '先看整体关系', examples: '', pace: '' }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     const dialogPrototype = HTMLDialogElement.prototype;
     const nativeShowModal = Object.getOwnPropertyDescriptor(dialogPrototype, 'showModal');
     if (!nativeShowModal) {
@@ -349,7 +342,7 @@ describe('App（聊天式）', () => {
       ),
     );
 
-    render(<App />);
+    render(<App initialSession={false} />);
     fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'demo' } });
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'wrong-pass' } });
     fireEvent.click(screen.getByRole('button', { name: '登录' }));
@@ -358,10 +351,26 @@ describe('App（聊天式）', () => {
     expect(alert).toHaveTextContent('用户名或密码错误');
   });
 
-  it('登录后主界面是聊天框，并给出引导', async () => {
-    mockFetch([['POST', '/api/auth/login', { token: 't-1', user: { id: 'u1', username: 'd' } }]]);
-
+  it('服务重启时等待恢复，不误判为退出', async () => {
+    mockFetch([['GET', '/api/auth/me', {}, 503]]);
     render(<App />);
+    await act(async () => {});
+    expect(screen.getByRole('status')).toHaveTextContent('正在连接服务');
+    expect(screen.queryByLabelText('密码')).toBeNull();
+  });
+
+  it('没有本地令牌时通过 Cookie 恢复登录', async () => {
+    const calls = mockFetch([['GET', '/api/auth/me', { username: 'demo' }]]);
+    render(<App />);
+    expect(await screen.findByText('你想学点什么？')).toBeInTheDocument();
+    expect(new Headers(calls.mock.calls[0][1]?.headers).get('X-Notes-Session')).toBe('cookie');
+    expect(localStorage.getItem('notes-agent.token')).toBeNull();
+  });
+
+  it('登录后主界面是聊天框，并给出引导', async () => {
+    mockFetch([['POST', '/api/auth/login', { expiresAt: '2099-01-01T00:00:00Z', user: { id: 'u1', username: 'd' } }]]);
+
+    render(<App initialSession={false} />);
     fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'demo' } });
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'pass-1234' } });
     fireEvent.click(screen.getByRole('button', { name: '登录' }));
@@ -371,7 +380,6 @@ describe('App（聊天式）', () => {
   });
 
   it('把同一对话的正式学习交接引用传给规划并保存到路径卡', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const fetchMock = mockFetch([
       ['GET', '/api/conversations/c1/messages', { items: [] }],
       ['GET', '/api/conversations/c1', { currentSessionId: null }],
@@ -389,7 +397,7 @@ describe('App（聊天式）', () => {
         edges: [], order: ['可见性'], rationale: '', studyHandoffId: 'h1',
       } }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     await screen.findByRole('heading', { name: '并发可见性' });
     await waitFor(() => expect(screen.queryByText('正在恢复学习对话…')).toBeNull());
     fireEvent.change(screen.getByRole('textbox', { name: '学习消息' }), { target: { value: '我想系统学可见性' } });
@@ -404,7 +412,6 @@ describe('App（聊天式）', () => {
   });
 
   it('输入「我想学幂等」→ 建术语 → 开会话 → 展示 Agent 讲解', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const term = {
       id: 't1',
       status: 'unknown',
@@ -450,7 +457,7 @@ describe('App（聊天式）', () => {
       ['GET', '/api/terms/t1', { ...term, status: 'explained' }],
     ]);
 
-    render(<App />);
+    render(<App initialSession />);
     fireEvent.change(screen.getByPlaceholderText(/直接提问/), {
       target: { value: '我想学幂等' },
     });
@@ -498,7 +505,6 @@ describe('App（聊天式）', () => {
   });
 
   it('没有学习节点时，现实问题和后续补充交给对话规划，不自动排课', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     let stream: ReadableStreamDefaultController<Uint8Array>;
     const fetchMock = mockFetch([
       ['GET', '/api/conversations/c1/messages', { items: [] }],
@@ -525,7 +531,7 @@ describe('App（聊天式）', () => {
       ] });
       stream.close();
     };
-    render(<App />);
+    render(<App initialSession />);
     await screen.findByRole('heading', { name: '讨论' });
     await waitFor(() => expect(screen.queryByText('正在恢复学习对话…')).toBeNull());
     const box = await screen.findByRole('textbox', { name: '学习消息' });
@@ -540,6 +546,8 @@ describe('App（聊天式）', () => {
     await waitFor(() => expect(stream).toBeDefined());
     await act(async () => push('stage', 'planner'));
     expect(await screen.findByText('梳理问题与学习目标')).toHaveAttribute('aria-current', 'step');
+    await act(async () => push('stage', 'profile_recall'));
+    expect(await screen.findByText('查找相关记忆')).toHaveAttribute('aria-current', 'step');
     await act(async () => push('stage', 'node'));
     expect(await screen.findByText('组织回答')).toHaveAttribute('aria-current', 'step');
     await act(async () => push('reasoning', '先看问题。'));
@@ -592,7 +600,6 @@ describe('App（聊天式）', () => {
   });
 
   it('从加号开启单次规划，取消后不采用路径', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const fetchMock = mockFetch([
       ['POST', '/api/goals/propose', {
         goal: '幂等',
@@ -600,7 +607,7 @@ describe('App（聊天式）', () => {
       }],
     ]);
 
-    render(<App />);
+    render(<App initialSession />);
     fireEvent.click(screen.getByRole('button', { name: '对话选项' }));
     fireEvent.click(screen.getByRole('button', { name: '开启学习规划' }));
     fireEvent.change(screen.getByPlaceholderText('输入想规划的学习主题'), {
@@ -619,7 +626,6 @@ describe('App（聊天式）', () => {
   });
 
   it.each([true, false])('切回后恢复运行中的规划和持久化路径（手动=%s）', async (manual) => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     let submitted = false;
     let completed = false;
     let finishStream: () => void = () => { throw new Error('Stream missing'); };
@@ -655,7 +661,7 @@ describe('App（聊天式）', () => {
         },
       })],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     await screen.findByRole('heading', { name: '可见性学习' });
     await waitFor(() => expect(screen.queryByText('正在恢复学习对话…')).toBeNull());
     if (manual) {
@@ -683,7 +689,6 @@ describe('App（聊天式）', () => {
   });
 
   it('自然对话可生成带思维导图的笔记草稿并采用', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const fetchMock = mockFetch([
       ['GET', '/api/conversations/c1/messages', { items: [
         { id: 'lesson', role: 'agent', content: '用 Trace 定位请求耗时。', meta: null },
@@ -699,12 +704,11 @@ describe('App（聊天式）', () => {
       } })],
       ['POST', '/api/notes/n1/adopt', { status: 'active' }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     await screen.findByText('用 Trace 定位请求耗时。');
     fireEvent.click(screen.getByRole('button', { name: '节点 Agent 模型设置' }));
-    fireEvent.change(screen.getByRole('combobox', { name: '节点 Agent 模型' }), {
-      target: { value: 'deepseek-v4-pro' },
-    });
+    fireEvent.click(screen.getByRole('button', { name: '节点 Agent 模型' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'DeepSeek V4 Pro' }));
     fireEvent.click(screen.getByRole('switch', { name: '思考模式' }));
     expect(screen.getByRole('slider', { name: '温度' })).toHaveValue('0.7');
     fireEvent.keyDown(screen.getByRole('slider', { name: '温度' }), { key: 'Escape' });
@@ -725,7 +729,6 @@ describe('App（聊天式）', () => {
   });
 
   it('切换对话后恢复原消息下正在生成的笔记及导图', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     let submitted = false;
     let completed = false;
     let finishStream: () => void = () => { throw new Error('Stream missing'); };
@@ -759,7 +762,7 @@ describe('App（聊天式）', () => {
         },
       })],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     await screen.findByText('用 Trace 定位请求耗时。');
     fireEvent.change(screen.getByRole('textbox', { name: '学习消息' }), { target: { value: '整理成笔记' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -807,7 +810,6 @@ describe('App（聊天式）', () => {
   });
 
   it('从导航打开个人画像，确认候选并回到来源对话', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const candidate = {
       id: 'm1', kind: 'interest', content: '喜欢做木工', observedOn: '2026-12-03', state: 'candidate',
       sourceNoteId: null, conversationId: 'c1', evidence: '最近做木工很开心',
@@ -822,14 +824,14 @@ describe('App（聊天式）', () => {
       ['GET', '/api/notebooks', { items: [] }],
       ['PUT', '/api/user-memory/m1', { entries: [{ ...candidate, state: 'confirmed' }, recent], notebookIds: [] }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     await screen.findByRole('heading', { name: '学习对话测试' });
     fireEvent.click(screen.getByRole('button', { name: '个人画像' }));
     expect(await screen.findByRole('heading', { name: '个人画像' })).toBeInTheDocument();
     expect(window.location.pathname).toBe('/profile');
     expect(screen.getByRole('button', { name: '个人画像' })).toHaveAttribute('aria-current', 'page');
     expect(await screen.findByText('最近做木工很开心')).toBeInTheDocument();
-    expect(screen.queryByRole('combobox', { name: '类型' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '类型' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '手动补充' })).toBeInTheDocument();
     expect(within(screen.getByRole('region', { name: '近期状态' })).getByText(recent.content)).toBeVisible();
     const recentCard = screen.getByRole('button', { name: '近期状态，1 条' });
@@ -852,7 +854,6 @@ describe('App（聊天式）', () => {
   });
 
   it('从账户区域打开用户中心，保存密钥后清空输入并可测试已保存配置', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const config = { available: true, configured: false, enabled: false, model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com' };
     const fetchMock = mockFetch([
       ['GET', '/api/auth/me', { username: 'learner' }],
@@ -863,7 +864,7 @@ describe('App（聊天式）', () => {
       ['PUT', '/api/account/deepseek', { ...config, configured: true, enabled: true }],
       ['POST', '/api/account/deepseek/test', { ok: true }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     await screen.findByRole('heading', { name: '学习对话测试' });
     fireEvent.click(screen.getByRole('button', { name: '用户中心' }));
     const panel = within(await screen.findByRole('dialog', { name: '用户中心' }));
@@ -881,7 +882,6 @@ describe('App（聊天式）', () => {
   });
 
   it('左侧列出历史对话，点开能读回消息', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     mockFetch([
       ['GET', '/api/conversations', {
         items: [
@@ -905,7 +905,7 @@ describe('App（聊天式）', () => {
       }],
     ]);
 
-    render(<App />);
+    render(<App initialSession />);
 
     // 两个对话都在侧栏
     expect(await screen.findByText('线程学习', { selector: '.conv-title' })).toBeInTheDocument();
@@ -918,22 +918,29 @@ describe('App（聊天式）', () => {
   });
 
   it('从任务看板进入幕僚长，在工作台里引用建议并继续独立对话', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     window.history.replaceState(null, '', '/tasks');
     const suggestion = { id: 'suggest-1', title: '提前彩排', reason: '下周需要做演示。',
       noteId: 'n1', noteTitle: '本周笔记', evidence: '还没有做过彩排。' };
     const turn = { id: 't1', question: '我今天应该怎么安排？', answer: '先留出二十分钟彩排。',
-      suggestionTitle: suggestion.title, createdAt: '2026-12-09T00:00:00Z', progress: ['整理对话上下文', '组织回复'] };
+      suggestionTitle: suggestion.title, createdAt: '2026-12-09T00:00:00Z', progress: ['整理对话上下文', { text: '组织回复', detail: '已载入 2 篇笔记', elapsedMs: 350 }] };
     let sent = false;
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const push = (event: string, data: object) =>
+      stream.enqueue(new TextEncoder().encode(`event:${event}\ndata:${JSON.stringify(data)}\n\n`));
     const fetchMock = mockFetch([
       ['GET', '/api/conversations', { items: [] }],
       ['GET', '/api/workspace/tasks', []],
       ['GET', '/api/workspace/task-suggestions', [suggestion]],
       ['GET', '/api/workspace/chief-chat', () => sent ? [turn] : []],
       ['POST', '/api/library', { id: 'attached', name: '安排.txt', mime: 'text/plain', status: 'ready' }],
-      ['POST', '/api/workspace/chief-chat', () => { sent = true; return dialogueStream(turn); }],
+      ['POST', '/api/workspace/chief-chat', () => { sent = true; return new ReadableStream({
+        start(controller) {
+          stream = controller;
+          push('stage', { text: '组织回复', detail: '已载入 2 篇笔记' });
+        },
+      }); }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     fireEvent.click(await screen.findByRole('button', { name: /幕僚长.*1 条待查看/ }));
     expect(window.location.pathname).toBe('/chief-of-staff');
     expect(await screen.findByText(suggestion.reason)).toBeVisible();
@@ -947,6 +954,11 @@ describe('App（聊天式）', () => {
     expect(await within(chat).findByText('安排.txt')).toBeVisible();
     fireEvent.change(composer, { target: { value: turn.question } });
     fireEvent.click(within(chat).getByRole('button', { name: '发送给幕僚长' }));
+    expect(await within(chat).findByText('已载入 2 篇笔记')).toBeVisible();
+    await act(async () => push('stage_end', turn.progress[1] as object));
+    expect(within(chat).getAllByText('已载入 2 篇笔记')).toHaveLength(1);
+    expect(within(chat).getByText('350 毫秒')).toBeVisible();
+    await act(async () => { push('done', turn); stream.close(); });
     expect(await within(chat).findByText(turn.answer)).toBeVisible();
     expect(window.location.pathname).toBe('/chief-of-staff');
     const request = fetchMock.mock.calls.find(([url, init]) => url === '/api/workspace/chief-chat' && init?.method === 'POST');
@@ -962,10 +974,11 @@ describe('App（聊天式）', () => {
     expect(progress).not.toHaveAttribute('open');
     fireEvent.click(within(progress).getByText('已完成处理'));
     expect(screen.getByText('组织回复')).toBeVisible();
+    expect(within(progress).getByText('已载入 2 篇笔记')).toBeVisible();
+    expect(within(progress).getByText('350 毫秒')).toBeVisible();
   });
 
   it('两日总览的候选入口跳到建议区，默认呈现前三条', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     window.history.replaceState(null, '', '/chief-of-staff');
     mockFetch([
       ['GET', '/api/conversations', { items: [] }],
@@ -974,7 +987,7 @@ describe('App（聊天式）', () => {
       ['GET', '/api/workspace/task-suggestions', [1, 2, 3, 4, 5].map((id) =>
         ({ id: String(id), title: `候选事项 ${id}`, reason: '需要进一步考虑。', evidence: '原文', noteTitle: '笔记', noteId: 'n1' }))],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     fireEvent.click(await screen.findByRole('button', { name: '5 条待查看' }));
     expect(screen.getByRole('heading', { name: '可能要解决的事情' })).toHaveFocus();
     expect(screen.getByText('候选事项 3')).toBeVisible();
@@ -983,14 +996,73 @@ describe('App（聊天式）', () => {
     expect(screen.getByText('候选事项 5')).toBeVisible();
   });
 
+  it('确认中带有修改要求时继续讨论，普通时间描述不提供写入按钮', async () => {
+    window.history.replaceState(null, '', '/chief-of-staff');
+    const day = localDayKey(new Date());
+    const question = '就这么定，不过下午推迟半小时';
+    const calls = mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/workspace/task-suggestions', []],
+      ['GET', '/api/workspace/day-plans', { draft: null, calendar: [] }],
+      ['GET', '/api/workspace/chief-chat', [{ id: 'p1', question: '今天怎么安排？', answer: '请看这版。',
+        proposal: { day, contents: { blocks: [
+          { start: '14:00', end: '14:30', kind: 'task', title: '彩排', reason: '' },
+        ], deferred: [] } } }]],
+      ['POST', '/api/workspace/chief-chat', () => dialogueStream({
+        id: 'd1', question, answer: '今天 14:00 和 14:30 哪个更方便？', createdAt: new Date().toISOString(),
+      })],
+    ]);
+    render(<App initialSession />);
+    fireEvent.click(screen.getByRole('button', { name: '展开对话' }));
+    const chat = within(await screen.findByRole('dialog', { name: '与幕僚长对话' }));
+    expect(await chat.findByRole('button', { name: '用这版更新今日日程' })).toBeVisible();
+    fireEvent.change(chat.getByRole('textbox', { name: '给幕僚长发消息' }), { target: { value: question } });
+    fireEvent.click(chat.getByRole('button', { name: '发送给幕僚长' }));
+    expect(await chat.findByText(/哪个更方便/)).toBeVisible();
+    expect(chat.queryByRole('button', { name: '用这版更新今日日程' })).toBeNull();
+    const request = calls.mock.calls.find(([url, init]) => url === '/api/workspace/chief-chat' && init?.method === 'POST');
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ applyPlan: false, updatePlan: false });
+  });
+
+  it('局部调整显示原时间和将被覆盖的日程，点击后只提交方案引用', async () => {
+    window.history.replaceState(null, '', '/chief-of-staff');
+    const day = localDayKey(new Date());
+    const turn = { id: 'edit-1', question: '把彩排推迟半小时', answer: '请核对时间。',
+      proposal: { day, contents: null, patch: {
+        changes: [{ action: 'move', eventId: 'a', start: '14:30', end: '15:30', title: '彩排' }],
+        originals: [{ id: 'a', title: '彩排', startsAt: day + 'T14:00', endsAt: day + 'T15:00' }],
+        conflicts: [{ id: 'b', title: '阅读', startsAt: day + 'T15:00', endsAt: day + 'T16:00' }],
+      } } };
+    const calls = mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/workspace/task-suggestions', []],
+      ['GET', '/api/workspace/day-plans', { draft: null, calendar: [] }],
+      ['GET', '/api/workspace/chief-chat', [turn]],
+      ['POST', '/api/workspace/chief-chat', () => dialogueStream({ id: 'ok', answer: '已更新。', question: '确认' })],
+    ]);
+    render(<App initialSession />);
+    fireEvent.click(screen.getByRole('button', { name: '展开对话' }));
+    const chat = within(await screen.findByRole('dialog', { name: '与幕僚长对话' }));
+    const card = within(await chat.findByRole('region', { name: day + ' 局部调整' }));
+    expect(card.getByText(/14:00–15:00/)).toBeVisible();
+    expect(card.getByText('14:30–15:30')).toBeVisible();
+    expect(card.getByText('覆盖')).toBeVisible();
+    expect(card.getByText('阅读')).toBeVisible();
+    fireEvent.click(chat.getByRole('button', { name: '确认局部调整' }));
+    expect(await chat.findByText('已更新。')).toBeVisible();
+    const request = calls.mock.calls.find(([url, init]) => url === '/api/workspace/chief-chat' && init?.method === 'POST');
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ proposalId: turn.id, applyPlan: true, planDay: day });
+  });
+
   it('在普通幕僚长对话确认今日方案后直接刷新正式日程', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     window.history.replaceState(null, '', '/chief-of-staff');
     const now = new Date();
     const day = localDayKey(now);
     const path = '/api/workspace/day-plans/' + day;
     const proposal = { id: 'today-proposal', question: '今天怎么安排？',
-      answer: '今天执行清单：10:00 整理资料，14:00 练习演示。', createdAt: now.toISOString(), suggestionTitle: null };
+      answer: '建议先练习演示。', proposal: { day, contents: { blocks: [
+        { start: '14:00', end: '14:30', kind: 'task', title: '练习演示', reason: '预留彩排时间。' },
+      ], deferred: [] } }, createdAt: now.toISOString(), suggestionTitle: null };
     let calendar = [{ id: 'e1', title: '例行会议', startsAt: day + 'T16:00', endsAt: day + 'T17:00', allDay: false }];
     let draft: unknown = { revision: 'old', applied: true, contents: { blocks: [], deferred: [] } };
     const fetchMock = mockFetch([
@@ -1007,10 +1079,11 @@ describe('App（聊天式）', () => {
         return dialogueStream({ id: 'confirmed', question: '好，就这样安排把', answer: '已更新今日日程。' });
       }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     fireEvent.click(screen.getByRole('button', { name: '展开对话' }));
     const chat = await screen.findByRole('dialog', { name: '与幕僚长对话' });
     expect(await within(chat).findByRole('button', { name: '用这版更新今日日程' })).toBeVisible();
+    expect(within(chat).getByText('14:00–14:30')).toBeVisible();
     fireEvent.change(within(chat).getByRole('textbox', { name: '给幕僚长发消息' }), { target: { value: '好，就这样安排把' } });
     fireEvent.click(within(chat).getByRole('button', { name: '发送给幕僚长' }));
     expect(await within(chat).findByText('已更新今日日程。')).toBeVisible();
@@ -1024,7 +1097,6 @@ describe('App（聊天式）', () => {
   });
 
   it('明日草案可以从幕僚长对话调整，保存改动后确认写入', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     window.history.replaceState(null, '', '/chief-of-staff');
     const now = new Date();
     const day = localDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
@@ -1048,6 +1120,7 @@ describe('App（聊天式）', () => {
         return dialogueStream({ id: 't1', question: '推迟到十一点', answer: '已更新规划草案。', suggestionTitle: null });
       }],
       ['PUT', path, () => {
+        calendar = [{ id: 'old', title: '旧会议', startsAt: day + 'T11:20', endsAt: day + 'T12:00', allDay: false }];
         plan = { ...plan, revision: 'r3', contents: { ...plan.contents, blocks: [{ ...original, start: '11:15', end: '11:30' }] } };
         return { draft: plan, calendar };
       }],
@@ -1057,7 +1130,7 @@ describe('App（聊天式）', () => {
         return { draft: plan, calendar };
       }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     expect(screen.getByRole('region', { name: /^今日/ })).toBeInTheDocument();
     const pane = screen.getByRole('region', { name: /^明日/ });
     expect(await within(pane).findByRole('button', { name: '10:00–10:30 面试复盘' })).toBeVisible();
@@ -1081,6 +1154,7 @@ describe('App（聊天式）', () => {
     expect(within(pane).getByRole('button', { name: '确认并写入日历' })).toBeDisabled();
     fireEvent.click(within(pane).getByRole('button', { name: '保存改动' }));
     await waitFor(() => expect(within(pane).getByRole('button', { name: '确认并写入日历' })).toBeEnabled());
+    expect(within(pane).getByText('确认后将覆盖「旧会议」')).toBeVisible();
     fireEvent.click(within(pane).getByRole('button', { name: '确认并写入日历' }));
     expect(await within(pane).findByText('已写入日历')).toBeVisible();
     fireEvent.click(within(pane).getByRole('button', { name: '11:15–11:30 面试复盘' }));
@@ -1088,14 +1162,13 @@ describe('App（聊天式）', () => {
   });
 
   it('在侧栏新建笔记本，支持取消、就地报错和创建后切换', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const fetchMock = mockFetch([
       ['GET', '/api/conversations', { items: [] }],
       ['GET', '/api/notebooks', { items: [], unfiledCount: 0 }],
       ['GET', '/api/notes', { items: [] }],
       ['POST', '/api/notebooks', { code: 'NOTEBOOK_NAME_TAKEN', message: '已有同名笔记本' }, 409],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     fireEvent.click(screen.getByRole('button', { name: '笔记' }));
     fireEvent.click(screen.getByRole('button', { name: /新建笔记本/ }));
     const name = screen.getByRole('textbox', { name: '笔记本名称' });
@@ -1129,8 +1202,52 @@ describe('App（聊天式）', () => {
       String(path) === '/api/notes?notebookId=b1')).toBe(true));
   });
 
+  it('切换笔记本时只让当前笔记列表入场，忽略较早的响应', async () => {
+    window.history.replaceState(null, '', '/notes');
+    const a = { id: 'a', name: '阅读', noteCount: 1 };
+    const b = { id: 'b', name: '日记', noteCount: 1 };
+    const note = { body: '正文', bodyFormat: 'markdown', source: 'user', status: 'active', updatedAt: '2026-12-04T00:00:00Z' };
+    const noteA = { ...note, id: 'n-a', title: '阅读摘记', notebookId: a.id };
+    const noteB = { ...note, id: 'n-b', title: '今日记录', notebookId: b.id };
+    const fetchNotes = mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/notebooks', { items: [a, b], unfiledCount: 0 }],
+      ['GET', '/api/notes?notebookId=b', { items: [noteB] }],
+      ['GET', '/api/notes', { items: [noteA, noteB] }],
+    ]);
+    let completeReading!: (response: Response) => void;
+    const readingResponse = new Promise<Response>((resolve) => { completeReading = resolve; });
+    vi.stubGlobal('fetch', (path: RequestInfo | URL, init?: RequestInit) =>
+      String(path) === '/api/notes?notebookId=a' ? readingResponse : fetchNotes(path, init));
+
+    render(<App initialSession />);
+    const pane = screen.getByRole('region', { name: '笔记列表' });
+    const allNotes = (await within(pane).findByRole('button', { name: /阅读摘记/ })).closest('ul');
+    pane.scrollTop = 160;
+
+    const notebookNav = within(screen.getByRole('complementary', { name: '笔记本导航' }));
+    fireEvent.click(notebookNav.getByRole('button', { name: /^阅读/ }));
+    expect(pane.scrollTop).toBe(0);
+    expect(within(pane).getByRole('status')).toHaveTextContent('正在加载笔记');
+    expect(within(pane).queryByRole('button', { name: /阅读摘记/ })).not.toBeInTheDocument();
+
+    const diary = notebookNav.getByRole('button', { name: /^日记/ });
+    fireEvent.click(diary);
+    const diaryNotes = (await within(pane).findByRole('button', { name: /今日记录/ })).closest('ul');
+    expect(diaryNotes).not.toBe(allNotes);
+    expect(diaryNotes).toHaveAttribute('data-notebook-arrival');
+
+    await act(async () => {
+      completeReading(new Response(JSON.stringify({ items: [noteA] }), {
+        headers: { 'Content-Type': 'application/json' },
+      }));
+    });
+    fireEvent.click(diary);
+    expect(within(pane).getByRole('list')).toBe(diaryNotes);
+    expect(within(pane).queryByRole('button', { name: /阅读摘记/ })).not.toBeInTheDocument();
+  });
+
   it('Agent 笔记单独归类，确认后才删除', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const note = {
       id: 'agent-note', title: 'Agent 整理的笔记', body: '机制图补充',
       bodyFormat: 'markdown', source: 'agent', status: 'active',
@@ -1145,7 +1262,7 @@ describe('App（聊天式）', () => {
       ['GET', '/api/notes', notes],
       ['DELETE', '/api/notes/agent-note', () => { deleted = true; return { ok: true }; }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     fireEvent.click(screen.getByRole('button', { name: '笔记' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Agent 生成，1 篇' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/notes?agentGenerated=true', expect.anything()));
@@ -1158,14 +1275,13 @@ describe('App（聊天式）', () => {
   });
 
   it('在文本框粘贴同时出现在 files 和 items 的截图时只插入一次', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const fetchMock = mockFetch([
       ['GET', '/api/conversations', { items: [] }],
       ['GET', '/api/notebooks', { items: [], unfiledCount: 0 }],
       ['GET', '/api/notes', { items: [] }],
       ['POST', '/api/notes/images', { id: 'i1', url: '/test-image.png' }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     fireEvent.click(screen.getByRole('button', { name: '笔记' }));
     fireEvent.click(screen.getByRole('button', { name: /写笔记/ }));
     const editor = await screen.findByRole('textbox', { name: '笔记正文' });
@@ -1194,14 +1310,13 @@ describe('App（聊天式）', () => {
   });
 
   it('在缩放且滚动后的画布按粘贴瞬间的鼠标位置插图', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     mockFetch([
       ['GET', '/api/conversations', { items: [] }],
       ['GET', '/api/notebooks', { items: [], unfiledCount: 0 }],
       ['GET', '/api/notes', { items: [] }],
       ['POST', '/api/notes/images', { id: 'i1', url: '/test-image.png' }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     fireEvent.click(screen.getByRole('button', { name: '笔记' }));
     fireEvent.click(screen.getByRole('button', { name: /写笔记/ }));
     const title = screen.getByRole('textbox', { name: '标题' });
@@ -1230,7 +1345,6 @@ describe('App（聊天式）', () => {
   });
 
   it('正文行的空白处单击保留光标，双击在当前位置创建文本框', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const note = {
       id: 'n1', title: '长笔记', body: '<p>正文</p>'.repeat(60), bodyFormat: 'html',
       source: 'user', notebookId: null,
@@ -1240,7 +1354,7 @@ describe('App（聊天式）', () => {
       ['GET', '/api/notebooks', { items: [], unfiledCount: 1 }],
       ['GET', '/api/notes', { items: [note] }],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     fireEvent.click(screen.getByRole('button', { name: '笔记' }));
     fireEvent.click(await screen.findByText(note.title));
     fireEvent.click(screen.getByRole('button', { name: '编辑' }));
@@ -1268,7 +1382,6 @@ describe('App（聊天式）', () => {
   });
 
   it('编辑已有笔记默认全屏，退出全屏保留同一个编辑器和未保存的内容', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const note = {
       id: 'n1', title: '已有笔记', body: '<p>原正文</p>', bodyFormat: 'html',
       source: 'agent', notebookId: null, updatedAt: '2026-11-26T00:00:00Z',
@@ -1283,7 +1396,7 @@ describe('App（聊天式）', () => {
       ['GET', '/api/notes', { items: [note] }],
       ['PATCH', '/api/notes/n1', savedNote],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     fireEvent.click(screen.getByRole('button', { name: '笔记' }));
     fireEvent.click(await screen.findByText(note.title));
     fireEvent.click(screen.getByRole('button', { name: '编辑' }));
@@ -1310,7 +1423,6 @@ describe('App（聊天式）', () => {
   });
 
   it('从笔记选区创建对话，刷新后继续确认并从讲解打开原笔记', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const excerpt = '线程是进程中的执行单元。';
     const note = {
       id: 'n1', title: '并发笔记', body: `<p>导言。</p><p>${excerpt}</p>`,
@@ -1334,7 +1446,7 @@ describe('App（聊天式）', () => {
       ['GET', '/api/conversations/c1', { currentSessionId: null, noteSource }],
     ];
     const first = mockFetch(handlers);
-    const view = render(<App />);
+    const view = render(<App initialSession />);
     fireEvent.click(screen.getByRole('button', { name: '笔记' }));
     fireEvent.click(await screen.findByText(note.title));
     const paragraph = await screen.findByText(excerpt);
@@ -1371,7 +1483,7 @@ describe('App（聊天式）', () => {
       ['POST', '/api/sessions/s1/next', { completed: true }],
       ['GET', '/api/notes/n1', note],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     const confirm = await screen.findByRole('button', { name: /判定已通过/ });
     fireEvent.click(screen.getByText('已完成处理 · 2.6 秒'));
     expect(screen.getByText('用进程资源解释线程之间能共享什么。')).toBeVisible();
@@ -1389,7 +1501,6 @@ describe('App（聊天式）', () => {
   });
 
   it('刷新后可取消尚未处理的路径卡', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     const fetchMock = mockFetch([
       ['GET', '/api/conversations', { items: [{ id: 'c1', title: '并发', messageCount: 1 }] }],
       ['GET', '/api/conversations/c1', { currentSessionId: null }],
@@ -1401,7 +1512,7 @@ describe('App（聊天式）', () => {
       }] }],
       ['PATCH', '/api/conversations/c1/messages/m1/plan-state', null],
     ]);
-    render(<App />);
+    render(<App initialSession />);
     fireEvent.click(await screen.findByRole('button', { name: '先等等' }));
     expect(await screen.findByText('未采用。')).toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([url, init]) =>
@@ -1409,7 +1520,6 @@ describe('App（聊天式）', () => {
   });
 
   it('学习途中可以追问：答疑不改变进度', async () => {
-    sessionStorage.setItem('notes-agent.token', 't-1');
     let draftAttempts = 0;
     const responses = [
       { action: 'reply', answer: '实体是文本里能指代某样东西的片段。', meta: '已记录节点纠正 v1' },
@@ -1451,7 +1561,7 @@ describe('App（聊天式）', () => {
       }],
     ]);
 
-    render(<App />);
+    render(<App initialSession />);
     // 等学习进度恢复完成（占位提示变成"复述"）
     const box = await screen.findByPlaceholderText(/直接提问、复述/);
 

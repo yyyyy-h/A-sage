@@ -2,6 +2,8 @@ package com.notesagent.api;
 
 import com.notesagent.auth.AuthService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.ResponseCookie;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -39,9 +41,17 @@ public class AuthController {
         this.authService = authService;
     }
 
+    private void writeCookie(HttpServletRequest http, HttpServletResponse response, String token) {
+        var cookie = ResponseCookie.from(SessionAuthFilter.COOKIE, token)
+                .httpOnly(true).secure(http.isSecure()).sameSite("Strict").path("/api")
+                .maxAge(token.isEmpty() ? java.time.Duration.ZERO : AuthService.SESSION_TTL).build();
+        response.addHeader("Set-Cookie", cookie.toString());
+        response.setHeader("Cache-Control", "no-store");
+    }
+
     @PostMapping("/login")
     public Map<String, Object> login(@Valid @RequestBody LoginRequest request,
-                                     HttpServletRequest http) {
+                                     HttpServletRequest http, HttpServletResponse response) {
         AuthService.LoginResult result =
                 authService.login(request.username(), request.password(), http.getHeader("User-Agent"));
 
@@ -50,16 +60,18 @@ public class AuthController {
         user.put("username", result.username());
 
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("token", result.token());
+        if (SessionAuthFilter.browser(http)) writeCookie(http, response, result.token());
+        else body.put("token", result.token());
         body.put("expiresAt", result.expiresAt().toString());
         body.put("user", user);
         return body;
     }
 
     @PostMapping("/logout")
-    public Map<String, Object> logout(HttpServletRequest http) {
+    public Map<String, Object> logout(HttpServletRequest http, HttpServletResponse response) {
         Object token = http.getAttribute(SessionAuthFilter.ATTR_TOKEN);
         authService.logout(token == null ? null : token.toString());
+        if (SessionAuthFilter.browser(http)) writeCookie(http, response, "");
         return Map.of("ok", true);
     }
 

@@ -164,53 +164,11 @@ def test_saved_preferences_reach_node_without_dialogue_history():
             provider, harness)
     assert provider.inputs[0][1]["learning_preferences"] == {"structure": "先看知识地图"}
     previous_system = _read("node-teaching-v1").rstrip() + "\n\n" + _read("dialogue-node-v20").rstrip()
-    assert provider.inputs[0][0].startswith(previous_system + "\n\n## 正式首讲与重讲")
+    before_memory = previous_system.split("## 跨对话的用户记忆")[0]
+    teaching = previous_system[previous_system.index("## 正式学习上下文与动作"):]
+    assert provider.inputs[0][0].startswith(before_memory)
+    assert teaching + "\n\n## 正式首讲与重讲" in provider.inputs[0][0]
     assert all(call.context["learning_preferences_applied"] for call in harness.invocations)
-
-
-def test_profile_inference_accepts_only_quotes_from_supplied_dialogues():
-    earlier = str(uuid4())
-    text = "我会先试用一个月再决定要不要续费"
-    quote = "做个小样再投入"
-    source = {"id": earlier, "text": quote}
-    request = DialogueRequest(text=text, sourceMessageId=uuid4(), profileSources=[source])
-    inference = {"kind": "tendency", "basis": "contextual_pattern", "content": "长期投入前倾向先试用", "evidence": text,
-                 "inference": {"topic": "投入决策", "supporting": [{"messageId": earlier, "quote": quote}]}}
-    provider = Model([json.dumps({**json.loads(reply()), "memorySignal": inference})])
-    result = respond(request, provider)
-    assert result.memorySignal is not None
-    assert result.memorySignal.inference.topic == "投入决策"
-    assert provider.inputs[0][1]["profile_sources"] == [source]
-    single = {**inference, "inference": {"topic": "投入决策", "supporting": []}}
-    provider = Model([json.dumps({**json.loads(reply()), "memorySignal": single})])
-    single_request = DialogueRequest(text=text, sourceMessageId=uuid4())
-    assert respond(single_request, provider).memorySignal.inference.supporting == []
-    assert provider.inputs[0][1]["profile_sources"] == []
-    for invalid in (
-        {**inference, "basis": "self_statement"},
-        {**inference, "explicit": True},
-        {**inference, "inference": {"topic": "投入决策", "supporting": [
-            {"messageId": earlier, "quote": "未说过的引用"},
-        ]}},
-    ):
-        provider = Model([json.dumps({**json.loads(reply()), "memorySignal": invalid})])
-        assert respond(request, provider).memorySignal is None
-
-
-def test_profile_basis_filters_unqualified_candidates_without_losing_the_answer():
-    for text, basis, keep in (
-        ("桥是文件夹的名字", None, False),
-        ("排练那天我提前离场了", "single_action", False),
-        ("队长写道：我看重配合", "third_party", False),
-        ("我选搭档时看重配合，因为失误后还能一起调整", "self_statement", True),
-    ):
-        signal = {"kind": "preference", "content": "选择搭档时看重配合", "evidence": text}
-        if basis:
-            signal["basis"] = basis
-        provider = Model([json.dumps({**json.loads(reply()), "memorySignal": signal})])
-        result = respond(DialogueRequest(text=text, sourceMessageId=uuid4()), provider)
-        assert result.answer
-        assert (result.memorySignal is not None) == keep
 
 
 def test_local_question_stays_with_node_and_keeps_shared_intent_intact():
@@ -362,29 +320,17 @@ def test_node_receives_long_history_by_token_budget(monkeypatch):
         assert invocation.context["history_truncated"]
 
 
-def test_parallel_observations_and_scoped_correction():
-    previous = uuid4()
-    current = "其实是在等新版材料，我今天能集中精神。需要上线才看回滚方案。"
-    req = DialogueRequest(text=current, recentStatus=[{"memoryId": str(previous), "preliminary": True, "kind": "recent"}])
-    status = {"kind": "recent", "basis": "self_statement", "content": "今天能集中精神",
-              "evidence": "我今天能集中精神", "revises": str(previous)}
-    tendency = {"kind": "tendency", "basis": "contextual_pattern", "content": "上线时关注回滚方案",
-                "evidence": "需要上线才看回滚方案", "inference": {"topic": "上线选择"}}
-    signals = [status, tendency, {**status, "evidence": "不存在的引文"}, {**status, "revises": str(uuid4())}]
-    req.sourceMessageId = uuid4()
-    model = Model([json.dumps({**json.loads(reply()), "memorySignals": signals})])
-    observations = respond(req, model).memorySignals
-    assert [s.kind for s in observations] == ["recent", "tendency"]
-    assert observations[0].revises == previous
-
-
 def test_profile_recall_considers_older_entries_and_allows_no_match():
     from app.profile_recall import select_profile
     pool = [{"kind": "interest", "content": f"兴趣{i}"} for i in range(48)]
     relevant = {"kind": "tendency", "content": "重要变更前会保留恢复原状的办法", "preliminary": True}
     req = DialogueRequest(text="上线前该准备什么？", profilePool=[*pool, relevant])
     model = Model(['{"matches":[]}', '{"matches":[{"index":0,"score":3}]}'])
-    result = select_profile(req, Harness(model))
+    stages = []
+    harness = Harness(model, on_stage=stages.append)
+    result = select_profile(req, harness)
     assert result.userMemory == [relevant]
+    assert stages == ["profile_recall", "profile_recall"]
+    assert all(call.role == "profile_recall" for call in harness.invocations)
     model = Model(['{"matches":[]}', '{"matches":[]}'])
     assert select_profile(req, Harness(model)).userMemory == []

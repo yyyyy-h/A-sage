@@ -143,12 +143,27 @@ test('calendar opens a deadline in place and offers to schedule its task', async
 test('calendar events open read-only details before editing', async () => {
   HTMLDialogElement.prototype.showModal ??= function () { this.setAttribute('open', ''); };
   vi.mocked(listTasks).mockResolvedValue([]);
-  vi.mocked(listEvents).mockImplementation(async (from) => [{
-    id: 'event-1', title: '实验复盘', description: '整理记录', taskId: null, allDay: false,
-    startsAt: from + 'T09:15', endsAt: from + 'T10:30',
-  }]);
-  render(<ScheduleView view="calendar" onNavigate={vi.fn()} />);
-  fireEvent.click(await screen.findByRole('button', { name: /实验复盘/ }));
+  vi.setSystemTime(new Date(2026, 11, 17, 12));
+  try {
+    const event = { id: 'event-1', title: '实验复盘', description: '整理记录', taskId: null, allDay: false,
+      startsAt: '2026-12-17T09:15', endsAt: '2026-12-17T10:30' };
+    vi.mocked(listEvents).mockResolvedValue([event, { ...event, id: 'old', title: '昨日安排',
+      startsAt: '2026-12-16T09:15', endsAt: '2026-12-16T10:30' },
+      { ...event, id: 'prior', title: '上周安排', startsAt: '2026-12-10T09:15', endsAt: '2026-12-10T10:30' }]);
+    render(<ScheduleView view="calendar" onNavigate={vi.fn()} />);
+    const entry = await screen.findByRole('button', { name: /实验复盘/ });
+    const week = screen.getAllByRole('button', { name: /^展开 .*的日程/ })[1];
+    expect(screen.queryByRole('button', { name: /上周安排/ })).toBeNull();
+    fireEvent.click(week);
+    expect(screen.getByRole('button', { name: /上周安排/ })).toBeVisible();
+    fireEvent.click(week);
+    expect(week).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(/昨日安排/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '在 2026-12-16 新建日程' })).toBeNull();
+    fireEvent.click(entry);
+  } finally {
+    vi.useRealTimers();
+  }
   const detail = screen.getByRole('dialog', { name: '实验复盘' });
   expect(within(detail).getByText(/09:15–10:30/)).toBeInTheDocument();
   expect(within(detail).getByText('整理记录')).toBeInTheDocument();

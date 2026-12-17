@@ -1,3 +1,4 @@
+import ChoiceMenu from './ChoiceMenu';
 import { useId, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { NodeModelSettings } from '../api/client';
@@ -62,14 +63,11 @@ export default function NodeModelPicker({ settings, onChange, disabled }: {
       </button>
       {open && !disabled && (
         <section id={panelId} className="node-model-panel" aria-label="节点 Agent 参数">
-          <label className="node-model-row">
+          <div className="node-model-row">
             <span>节点 Agent 模型</span>
-            <select value={settings.model} onChange={(event) =>
-              update({ model: event.target.value === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash' })}>
-              <option value="deepseek-flash">DeepSeek Flash</option>
-              <option value="deepseek-v4-pro">DeepSeek V4 Pro</option>
-            </select>
-          </label>
+            <ChoiceMenu label="节点 Agent 模型" value={settings.model} onChange={(model) => update({ model })}
+              options={[{ value: 'deepseek-flash', label: 'DeepSeek Flash' }, { value: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' }]} />
+          </div>
           <label className="node-model-row">
             <span>思考模式</span>
             <input type="checkbox" role="switch" checked={settings.thinking}

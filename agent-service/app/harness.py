@@ -51,11 +51,13 @@ class Harness:
             self.on_stage(f"{stage}:{status}:{count}")
 
     def invoke(self, role: str, version: str, context: dict, parse: Callable[[str], T],
-               *, memory_trace: dict | None = None, images: tuple[str, ...] = ()) -> T:
+               *, memory_trace: dict | None = None, images: tuple[str, ...] = (),
+               provider: LlmProvider | None = None) -> T:
         if self.on_stage is not None:
             self.on_stage(role)
         prompt = _read(version)
-        provider = self.node_provider if role == "node" and self.node_provider is not None else self.provider
+        if provider is None:
+            provider = self.node_provider if role == "node" and self.node_provider is not None else self.provider
         for attempt in range(2):
             start = monotonic()
             request = context if attempt == 0 else {

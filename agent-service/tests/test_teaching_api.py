@@ -13,7 +13,8 @@ from app.teaching_api import require_store, run_dialogue
 
 
 @pytest.mark.parametrize("thinking", [True, False])
-def test_node_model_selection_sets_the_actual_provider_request(monkeypatch, thinking):
+@pytest.mark.parametrize("recall", [True, False])
+def test_node_model_selection_sets_the_actual_provider_request(monkeypatch, thinking, recall):
     calls = []
 
     class Store:
@@ -23,8 +24,10 @@ def test_node_model_selection_sets_the_actual_provider_request(monkeypatch, thin
     def post(url, **kwargs):
         payload = kwargs["json"]
         calls.append(payload)
+        assert kwargs["headers"]["Authorization"] == "Bearer test-key"
+        content = '{"matches":[]}' if recall and len(calls) == 1 else '{"answer":"故事从这儿开始。","local":{}}'
         return httpx.Response(200, request=httpx.Request("POST", url), json={"choices": [
-            {"message": {"content": '{"answer":"故事从这儿开始。","local":{}}'}},
+            {"message": {"content": content}},
         ]})
 
     monkeypatch.setattr(httpx, "post", post)
@@ -33,18 +36,25 @@ def test_node_model_selection_sets_the_actual_provider_request(monkeypatch, thin
     req = DialogueRequest(text="继续讲故事",
                           previous=Discussion(originalQuestion="讲故事", situation="", tension="", outcome=""),
                           nodeModel={"model": "deepseek-v4-pro", "thinking": thinking,
-                                     "temperature": 0.7, "reasoningEffort": "max"})
+                                     "temperature": 0.7, "reasoningEffort": "max"},
+                          profilePool=[{"kind": "interest", "content": "编程"}] if recall else [])
     result = run_dialogue(req, uuid4(), Store())
     assert result.answer == "故事从这儿开始。"
-    assert len(calls) == 1
-    assert calls[0]["model"] == "deepseek-v4-pro"
-    assert calls[0]["thinking"] == {"type": "enabled" if thinking else "disabled"}
+    assert len(calls) == (2 if recall else 1)
+    if recall:
+        assert [call.role for call in result.usage] == ["profile_recall", "node"]
+        assert calls[0]["model"] == "deepseek-flash"
+        assert calls[0]["thinking"] == {"type": "disabled"}
+        assert calls[0]["temperature"] == 0
+    node_payload = calls[-1]
+    assert node_payload["model"] == "deepseek-v4-pro"
+    assert node_payload["thinking"] == {"type": "enabled" if thinking else "disabled"}
     if thinking:
-        assert calls[0]["reasoning_effort"] == "max"
-        assert "temperature" not in calls[0]
+        assert node_payload["reasoning_effort"] == "max"
+        assert "temperature" not in node_payload
     else:
-        assert calls[0]["temperature"] == 0.7
-        assert "reasoning_effort" not in calls[0]
+        assert node_payload["temperature"] == 0.7
+        assert "reasoning_effort" not in node_payload
 
 
 def test_explicit_node_correction_is_versioned_and_passed_only_to_node(monkeypatch):

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, BookOpen, FileText, Folder, Plus, Search, Settings2, SquarePen } from 'lucide-react';
+import ChoiceMenu from '../components/ChoiceMenu';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { ArrowLeft, BookOpen, FileText, Folder, FolderOpen, Plus, Search, Settings2, SquarePen } from 'lucide-react';
 import {
   createNote,
   createNotebook,
@@ -73,9 +74,13 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
   const [deleteTarget, setDeleteTarget] = useState<NoteItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const deletedNotes = useRef(new Set<string>());
-  const listRequest = useRef(0);
+  const listPane = useRef<HTMLElement>(null);
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [filter, setFilter] = useState<Filter>({ kind: 'all' });
+  const [listStatus, setListStatus] = useState<{ filter: Filter; error?: string }>();
+  const filterKey = filter.kind === 'notebook' ? `notebook:${filter.id}` : filter.kind;
+  const loadingList = listStatus?.filter !== filter;
+  const listError = loadingList ? undefined : listStatus?.error;
   const [openedNote, setOpenedNote] = useState<NoteItem | null>(null);
   const [excerpt, setExcerpt] = useState<{ noteId: string; text: string } | null>(null);
   const [startingStudy, setStartingStudy] = useState(false);
@@ -150,33 +155,37 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
     }
   }, [showContent]);
 
-  async function reload() {
-    const request = ++listRequest.current;
-    try {
-      const [nb, list] = await Promise.all([
-        listNotebooks(),
-        listNotes(
-          filter.kind === 'notebook'
-            ? { notebookId: filter.id }
-            : filter.kind === 'unfiled'
-              ? { unfiled: true }
-              : filter.kind === 'agent' ? { agentGenerated: true } : undefined,
-        ),
-      ]);
-      if (request !== listRequest.current) return;
+  useLayoutEffect(() => {
+    if (listPane.current) listPane.current.scrollTop = 0;
+  }, [filterKey]);
+
+  useEffect(() => {
+    let active = true;
+    const listFilter = filter.kind === 'notebook' ? { notebookId: filter.id }
+      : filter.kind === 'unfiled' ? { unfiled: true }
+      : filter.kind === 'agent' ? { agentGenerated: true }
+      : undefined;
+
+    void Promise.all([listNotebooks(), listNotes(listFilter)]).then(([nb, list]) => {
+      if (!active) return;
       setNotebooks(nb.items);
       setUnfiledCount(nb.unfiledCount);
       setAgentCount(nb.agentCount ?? 0);
       setNotes(list.items.filter((note) => !deletedNotes.current.has(note.id)));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
-  }
-
-  useEffect(() => {
-    void reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+      setListStatus({ filter });
+    }).catch((cause: unknown) => {
+      if (!active) return;
+      setListStatus({ filter, error: cause instanceof Error ? cause.message : String(cause) });
+    });
+    return () => { active = false; };
   }, [filter, reloadVersion]);
+
+  function selectFilter(next: Filter) {
+    setFilter((current) => {
+      if (current.kind === 'notebook' && next.kind === 'notebook') return current.id === next.id ? current : next;
+      return current.kind === next.kind ? current : next;
+    });
+  }
 
   // 语义搜索（和 RAG 用同一套向量）
   useEffect(() => {
@@ -324,7 +333,7 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
       closeEditor();
       setOpenedNote(saved);
       onSelectNote(saved.id, false, selectedId);
-      await reload();
+      setReloadVersion((version) => version + 1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -365,7 +374,7 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
     }
     try {
       await renameNotebook(id, name.trim());
-      await reload();
+      setReloadVersion((version) => version + 1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -378,8 +387,8 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
     try {
       await deleteNotebook(id);
       setOpenedNote((note) => note?.notebookId === id ? { ...note, notebookId: null } : note);
-      setFilter({ kind: 'all' });
-      await reload();
+      selectFilter({ kind: 'all' });
+      setReloadVersion((version) => version + 1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -389,16 +398,16 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
     try {
       await moveNote(id, notebookId);
       setOpenedNote((note) => note?.id === id ? { ...note, notebookId } : note);
-      await reload();
+      setReloadVersion((version) => version + 1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
-  const listRows =
-    query.trim() === ''
-      ? notes
-      : results.map((hit) => ({ ...hit, body: hit.snippet }));
+  const showingSearch = query.trim() !== '';
+  const listRows = showingSearch
+    ? results.map((hit) => ({ ...hit, body: hit.snippet }))
+    : loadingList || listError !== undefined ? [] : notes;
 
   return (
     <main className={`app wide notes-page library-page collection-workbench${fullscreenEditing ? ' notes-fullscreen' : ''}`}
@@ -428,14 +437,16 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
         <aside className="notebook-rail collection-nav" aria-label="笔记本导航">
           <button
             className={`notebook-item ${filter.kind === 'all' ? 'active' : ''}`}
-            onClick={() => setFilter({ kind: 'all' })}
+            aria-pressed={filter.kind === 'all'}
+            onClick={() => selectFilter({ kind: 'all' })}
           >
             <span className="collection-inline"><BookOpen size={15} aria-hidden="true" />全部笔记</span>
             <span className="notebook-count">{total}</span>
           </button>
           <button
             className={`notebook-item ${filter.kind === 'unfiled' ? 'active' : ''}`}
-            onClick={() => setFilter({ kind: 'unfiled' })}
+            aria-pressed={filter.kind === 'unfiled'}
+            onClick={() => selectFilter({ kind: 'unfiled' })}
           >
             <span className="collection-inline"><FileText size={15} aria-hidden="true" />未分类</span>
             <span className="notebook-count">{unfiledCount}</span>
@@ -444,7 +455,7 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
           <div className="notebook-sep">笔记本</div>
           <button type="button" className={`notebook-item notebook-cover ${filter.kind === 'agent' ? 'active' : ''}`}
                   aria-label={`Agent 生成，${agentCount} 篇`}
-                  aria-pressed={filter.kind === 'agent'} onClick={() => setFilter({ kind: 'agent' })}>
+                  aria-pressed={filter.kind === 'agent'} onClick={() => selectFilter({ kind: 'agent' })}>
             <span className="notebook-name">Agent 生成</span>
             <span className="notebook-count">{agentCount}</span>
           </button>
@@ -457,8 +468,11 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
             >
               <button type="button" className="collection-notebook-name"
                 aria-pressed={filter.kind === 'notebook' && filter.id === n.id}
-                onClick={() => setFilter({ kind: 'notebook', id: n.id })}>
-                <Folder size={15} aria-hidden="true" /><span className="notebook-name">{n.name}</span>
+                onClick={() => selectFilter({ kind: 'notebook', id: n.id })}>
+                {filter.kind === 'notebook' && filter.id === n.id
+                  ? <FolderOpen size={15} aria-hidden="true" />
+                  : <Folder size={15} aria-hidden="true" />}
+                <span className="notebook-name">{n.name}</span>
                 <span className="notebook-count">{n.noteCount}</span>
               </button>
               <button type="button"
@@ -521,8 +535,8 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
         </aside>
 
         {/* ② 列表 + 搜索 */}
-        <section className="note-list-pane collection-list" aria-label="笔记列表">
-          <h2 className="collection-list-title">
+        <section className="note-list-pane collection-list" aria-label="笔记列表" ref={listPane}>
+          <h2 key={'heading-' + filterKey} className="collection-list-title">
             {filter.kind === 'notebook' ? notebooks.find((item) => item.id === filter.id)?.name ?? '笔记本'
               : filter.kind === 'agent' ? 'Agent 生成' : filter.kind === 'unfiled' ? '未分类' : '全部笔记'}
           </h2>
@@ -539,7 +553,18 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
             <p className="muted">没有相关笔记</p>
           )}
 
-          <ul className="note-rows">
+          {!showingSearch && loadingList && <p className="note-list-loading muted" role="status">正在加载笔记…</p>}
+          {!showingSearch && listError !== undefined && (
+            <div className="note-list-empty">
+              <p className="error" role="alert">{listError}</p>
+              <button type="button" className="ghost" onClick={() => {
+                setListStatus(undefined);
+                setReloadVersion((version) => version + 1);
+              }}>重试</button>
+            </div>
+          )}
+          <ul key={'notes-' + filterKey} className="note-rows" data-notebook-arrival={!showingSearch && !loadingList ? '' : undefined}
+              aria-busy={showingSearch ? searching : loadingList}>
             {listRows.map((n) => (
               <li key={n.id}>
                 <button className={`note-row ${selectedId === n.id ? 'active' : ''}`}
@@ -562,8 +587,8 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
               </li>
             ))}
           </ul>
-          {query.trim() === '' && notes.length === 0 && (
-            <p className="muted">
+          {!showingSearch && !loadingList && listError === undefined && notes.length === 0 && (
+            <p className="note-list-empty muted">
               {filter.kind === 'all' ? '还没有笔记，点「+ 写笔记」开始。' : '这个笔记本还是空的。'}
             </p>
           )}
@@ -623,7 +648,7 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
             </>
           ) : selected !== null ? (
             <>
-              <div className="row space-between note-content-head">
+              <div key={selected.id} className="row space-between note-content-head">
                 <div className="note-heading">
                   <h2>{selected.title}</h2>
                   <NoteTimestamp value={selected.createdAt || selected.updatedAt} />
@@ -632,38 +657,21 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
                   <details key={selected.id} className="collection-properties">
                     <summary><Settings2 size={15} aria-hidden="true" />笔记设置</summary>
                     <div className="collection-properties-panel">
-                  {selected.source !== 'agent' && <select
-                    aria-label="移动到笔记本"
-                    className="note-move"
-                    value={selected.notebookId ?? ''}
-                    onChange={(e) =>
-                      void moveTo(selected.id, e.target.value === '' ? null : e.target.value)
-                    }
-                  >
-                    <option value="">未分类</option>
-                    {notebooks.map((nb) => (
-                      <option key={nb.id} value={nb.id}>
-                        {nb.name}
-                      </option>
-                    ))}
-                  </select>}
-                  {selected.status === 'active' && (
-                    <select className="note-move" aria-label="作为 Agent 上下文" disabled={savingPersonalAccess}
-                            value={selected.personalContext == null ? 'inherit' : selected.personalContext ? 'allow' : 'deny'}
-                            onChange={(event) => void changePersonalAccess(selected.id, event.target.value)}>
-                      <option value="inherit">Agent 上下文 · 跟随笔记本</option>
-                      <option value="allow">Agent 上下文 · 允许</option>
-                      <option value="deny">Agent 上下文 · 不使用</option>
-                    </select>
-                  )}
-                  {selected.status === 'active' && selected.notebookId && (
-                    <select className="note-move" aria-label="自动更新记忆" disabled={savingPersonalAccess}
-                      value={selected.autoMemoryPaused ? 'pause' : 'inherit'}
-                      onChange={(event) => void changeAutomaticMemory(selected.id, event.target.value === 'inherit')}>
-                      <option value="inherit">自动更新记忆 · 跟随笔记本</option>
-                      <option value="pause">自动更新记忆 · 此篇停用</option>
-                    </select>
-                  )}
+                      {selected.source !== 'agent' && <ChoiceMenu label="移动到笔记本" value={selected.notebookId ?? ''}
+                        options={[{ value: '', label: '未分类' }, ...notebooks.map((nb) => ({ value: nb.id, label: nb.name }))]}
+                        onChange={(id) => void moveTo(selected.id, id || null)} />}
+                      {selected.status === 'active' && <ChoiceMenu label="作为 Agent 上下文" disabled={savingPersonalAccess}
+                        value={selected.personalContext == null ? 'inherit' : selected.personalContext ? 'allow' : 'deny'}
+                        options={[
+                          { value: 'inherit', label: 'Agent 上下文 · 跟随笔记本' },
+                          { value: 'allow', label: 'Agent 上下文 · 允许' },
+                          { value: 'deny', label: 'Agent 上下文 · 不使用' },
+                        ]} onChange={(value) => void changePersonalAccess(selected.id, value)} />}
+                      {selected.status === 'active' && selected.notebookId && <ChoiceMenu label="自动更新记忆" disabled={savingPersonalAccess}
+                        value={selected.autoMemoryPaused ? 'pause' : 'inherit'} options={[
+                          { value: 'inherit', label: '自动更新记忆 · 跟随笔记本' },
+                          { value: 'pause', label: '自动更新记忆 · 此篇停用' },
+                        ]} onChange={(value) => void changeAutomaticMemory(selected.id, value === 'inherit')} />}
                     </div>
                   </details>
                   <button className={selectedText === '' ? 'ghost' : 'primary'}
@@ -688,7 +696,7 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
                           onClick={() => void removeSelectedNote()}>{deleting ? '删除中…' : '确认删除'}</button>
                 </div>
               )}
-              <div ref={readingPane} className="note-reading-pane">
+              <div key={selected.id + '-body'} ref={readingPane} className="note-reading-pane">
                 <RichEditor
                   beforeContent={selected.mindMap && <NoteMindMap map={selected.mindMap} />}
                   value={

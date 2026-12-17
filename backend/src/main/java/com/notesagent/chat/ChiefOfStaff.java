@@ -143,6 +143,13 @@ public class ChiefOfStaff {
         return input;
     }
 
+    static String contextSummary(Map<String, Object> context) {
+        return "笔记 %d 篇 · 已确认画像 %d 条 · 任务 %d 项 · 日程 %d 项 · 近期对话 %d 轮".formatted(
+                ((List<?>) context.get("notes")).size(), ((List<?>) context.get("confirmedProfile")).size(),
+                ((List<?>) context.get("tasks")).size(), ((List<?>) context.get("calendar")).size(),
+                ((List<?>) context.get("recentConversation")).size());
+    }
+
     public void resolve(UUID owner, UUID id, boolean accept) {
         db.inTenant(owner, sql -> {
             var items = sql.query("select s.*, n.title as note_title " + SOURCED + " and s.id = ? for update of s",

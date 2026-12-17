@@ -1,3 +1,4 @@
+import ChoiceMenu from './ChoiceMenu';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, KeyRound, UserRound, X } from 'lucide-react';
 import {
@@ -97,13 +98,10 @@ export default function AccountCenter({ username, onClose, onProfile }: {
             }}>
               {!config.available && <p className="account-feedback">服务器尚未启用自带密钥。</p>}
               <p className="account-model-address">服务地址 <code>{config.baseUrl}</code></p>
-              <label>默认模型
-                <select value={model} disabled={busy || !config.available}
-                  onChange={(event) => setModel(event.target.value as AccountDeepSeekStatus['model'])}>
-                  <option value="deepseek-flash">DeepSeek Flash</option>
-                  <option value="deepseek-v4-pro">DeepSeek V4 Pro</option>
-                </select>
-              </label>
+              <div className="account-model-choice">默认模型
+                <ChoiceMenu label="默认模型" value={model} disabled={busy || !config.available} onChange={setModel}
+                  options={[{ value: 'deepseek-flash', label: 'DeepSeek Flash' }, { value: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' }]} />
+              </div>
               <label>API Key
                 <input type="password" value={key} placeholder={config.configured ? '已保存，留空保留原密钥' : '填写 DeepSeek API Key'}
                   autoComplete="new-password" spellCheck={false} autoCapitalize="none" maxLength={256}

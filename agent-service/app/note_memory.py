@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .harness import Harness
 from .provider import LlmProvider
+from .prompts import PROFILE_ANALYSIS_ROLE
 from .service import _extract_json
 
 
@@ -79,4 +80,4 @@ def extract(req: NoteMemoryRequest, provider: LlmProvider) -> NoteMemoryResult:
                     raise ValueError("Status does not match an earlier observation")
         return result
 
-    return Harness(provider).invoke("note_memory", "note-memory-v3", context, parse)
+    return Harness(provider).invoke(PROFILE_ANALYSIS_ROLE, "note-memory-v4", context, parse)

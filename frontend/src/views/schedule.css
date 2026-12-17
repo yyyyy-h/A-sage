@@ -49,7 +49,7 @@
 .schedule-grid:is(.schedule-view-month, .schedule-view-week) { grid-template-columns: repeat(7, minmax(0, 1fr)); min-width: 490px; }
 .schedule-weekday { background: var(--surface-2); text-align: center; color: var(--muted); font-size: 12px; padding: 7px 0; border-bottom: 1px solid var(--border); }
 .schedule-day { min-width: 0; min-height: clamp(84px, 11dvh, 132px); padding: 7px; border-bottom: 1px solid var(--border); }
-.schedule-grid:is(.schedule-view-month, .schedule-view-week) .schedule-day:not(:nth-child(7n)) { border-inline-end: 1px solid var(--border); }
+.schedule-grid:is(.schedule-view-month, .schedule-view-week) .schedule-day:not(:nth-last-child(7n + 1)) { border-inline-end: 1px solid var(--border); }
 .schedule-view-week .schedule-day { min-height: 350px; }
 .schedule-day[data-weekend] { background: color-mix(in srgb, var(--surface-2) 63%, var(--surface)); }
 .schedule-day.outside-month { background: var(--surface-2); color: var(--muted); }
@@ -163,4 +163,53 @@
 .schedule-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .schedule-chief-link span {
   padding: 2px 6px; border-radius: 5px; background: var(--surface-2); color: var(--muted); font-size: 11px;
+}
+
+/* A compact date strip keeps completed weeks aligned with the seven day columns. */
+.schedule-history, .schedule-grid .schedule-day.schedule-past {
+  color: light-dark(#535e6c, #c1cad7);
+  --border: color-mix(in srgb, currentColor 9%, transparent);
+}
+.schedule-grid .schedule-day.schedule-past, .schedule-week-toggle time {
+  --paper: color-mix(in srgb, light-dark(#e0e4e9, #313841) calc(var(--depth) * 100%), var(--surface));
+  --dot: color-mix(in srgb, currentColor calc(13% + var(--depth) * 9%), transparent);
+  background: radial-gradient(circle, var(--dot) .65px, transparent 1px) 0 0 / 13px 13px var(--paper);
+}
+.schedule-history { grid-column: 1 / -1; border-bottom: 1px solid var(--border); }
+.schedule-week-toggle, .schedule-history-body > div {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+.schedule-week-toggle {
+  position: relative;
+  width: 100%;
+  min-height: clamp(32px, 3.85dvh, 46px);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  text-align: start;
+  transition: background-color .18s ease;
+}
+.schedule-week-toggle time, .schedule-past time {
+  display: flex;
+  align-items: center;
+  padding: 3px 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, currentColor calc(80% + var(--depth) * 20%), var(--surface));
+}
+.schedule-week-toggle time { padding-inline: 11px; }
+.schedule-week-toggle time + time { border-inline-start: 1px solid var(--border); }
+.schedule-week-toggle svg { position: absolute; right: 10px; top: calc(50% - 7px); transition: transform .25s ease; }
+.schedule-week-toggle:is(:hover, :focus-visible, [aria-expanded=true]) { background: var(--accent-weak); color: var(--text); }
+.schedule-week-toggle:is(:hover, :focus-visible, [aria-expanded=true]) time { background: transparent; color: inherit; }
+.schedule-week-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+.schedule-history-body { display: grid; grid-template-rows: 0fr; opacity: 0; }
+.schedule-history-body[aria-hidden=false] { grid-template-rows: 1fr; opacity: 1; }
+.schedule-history-body > div { min-height: 0; overflow: hidden; }
+.schedule-history-body .schedule-history-day { background: var(--surface); color: var(--text); border-bottom: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .schedule-history-body { transition: grid-template-rows .3s ease, opacity .22s ease; }
+  .schedule-history { animation: schedule-appear .3s ease-out; }
 }

@@ -18,7 +18,7 @@ import org.springframework.stereotype.Service;
 public class AuthService {
 
     /** 会话有效期。个人系统 30 天足够，且到期强制重新登录。 */
-    private static final Duration SESSION_TTL = Duration.ofDays(30);
+    public static final Duration SESSION_TTL = Duration.ofDays(7);
 
     /** 登录结果：token 明文只出现这一次。 */
     public record LoginResult(String token, Instant expiresAt, UUID userId, String username) {

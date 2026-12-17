@@ -213,6 +213,7 @@
               "kind": { "enum": ["preference", "constraint", "interest", "tendency"] },
               "content": { "type": "string", "minLength": 1, "maxLength": 500 },
               "observedOn": { "type": "string" },
+              "preliminary": { "type": "boolean" },
               "noteId": { "type": ["string", "null"], "format": "uuid" },
               "noteTitle": { "type": ["string", "null"] }
             },
@@ -227,6 +228,7 @@
               "kind": { "const": "recent" },
               "content": { "type": "string", "minLength": 1, "maxLength": 500 },
               "observedOn": { "type": "string" },
+              "preliminary": { "type": "boolean" },
               "expiresOn": { "type": ["string", "null"] },
               "noteId": { "type": ["string", "null"], "format": "uuid" },
               "noteTitle": { "type": ["string", "null"] }

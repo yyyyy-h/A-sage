@@ -4,12 +4,15 @@ import json
 import re
 from typing import Callable
 
-_ENVELOPE = r'\s*(?:```(?:json)?\s*)?\{\s*'
-_PREFIX = re.compile(_ENVELOPE + r'"change"\s*:\s*null\s*,\s*"answer"\s*:\s*"')
+_CHANGE = re.compile(r'\s*(?:```(?:json)?\s*)?\{\s*"change"\s*:\s*')
+_FIELD = re.compile(r'\s*,\s*"([a-zA-Z]+)"\s*:\s*')
 _SPECIAL = re.compile(r'["\\]')
-
-
-_APPROACH = re.compile(_ENVELOPE + r'"change"\s*:\s*null\s*,\s*"approach"\s*:\s*')
+_REPLY_CHANGES = ("intent", "tension", "core_confusion", "progress", "new_topic")
+_REPLY_METADATA = (
+    "approach", "local", "correction", "preferenceSignal", "memorySignals", "memorySignal",
+    "memoryNoteIds", "newTerms", "resumeEvidence", "declaredTerms",
+)
+_DECODER = json.JSONDecoder()
 
 
 class ReplyStream:
@@ -17,6 +20,7 @@ class ReplyStream:
         self.on_stage = on_stage
         self.emit = emit
         self.pending = ""
+        self.checked_change = False
         self.started = False
         self.closed = False
         self.visible = False
@@ -25,27 +29,8 @@ class ReplyStream:
         if self.closed:
             return
         self.pending += chunk
-        if not self.started:
-            intro = _APPROACH.match(self.pending)
-            if intro:
-                try:
-                    value, end = json.JSONDecoder().raw_decode(self.pending[intro.end():])
-                except ValueError:
-                    self.closed = len(self.pending) > 1600
-                    return
-                if not isinstance(value, str) or len(value) > 180:
-                    self.closed = True
-                    return
-                summary = " ".join(value.split())
-                if summary and self.on_stage:
-                    self.on_stage("approach:" + summary)
-                self.pending = '{"change":null' + self.pending[intro.end() + end:]
-            match = _PREFIX.match(self.pending)
-            if not match:
-                self.closed = len(self.pending) > 256
-                return
-            self.started = True
-            self.pending = self.pending[match.end():]
+        if not self.started and not self._find_answer():
+            return
         output = []
         while self.pending and not self.closed:
             special = _SPECIAL.search(self.pending)
@@ -76,6 +61,39 @@ class ReplyStream:
         if output:
             self.visible = True
             self.emit("".join(output))
+
+    def _find_answer(self) -> bool:
+        while not self.closed:
+            match = (_FIELD if self.checked_change else _CHANGE).match(self.pending)
+            if not match or match.end() == len(self.pending):
+                self.closed = len(self.pending) > 8192
+                return False
+            field = match[1] if self.checked_change else "change"
+            if field == "answer":
+                self.started = self.pending[match.end()] == '"'
+                self.closed = not self.started
+                self.pending = self.pending[match.end() + 1:]
+                return self.started
+            if self.checked_change and field not in _REPLY_METADATA:
+                self.closed = True
+                break
+            try:
+                value, end = _DECODER.raw_decode(self.pending, match.end())
+            except ValueError:
+                self.closed = len(self.pending) > 8192
+                return False
+
+            if field == "change":
+                # A study handoff replaces the node response with a learning plan.
+                self.closed = value is not None and (
+                    not isinstance(value, dict) or value.get("kind") not in _REPLY_CHANGES
+                )
+                self.checked_change = True
+            elif field == "approach" and self.on_stage and isinstance(value, str) and len(value) <= 180:
+                if summary := " ".join(value.split()):
+                    self.on_stage("approach:" + summary)
+            self.pending = self.pending[end:]
+        return False
 
     def reset(self) -> None:
         if self.visible:

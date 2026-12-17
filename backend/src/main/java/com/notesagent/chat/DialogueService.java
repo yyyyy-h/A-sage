@@ -35,6 +35,7 @@ import org.springframework.web.client.RestClientResponseException;
 /** Java gateway for the Python conversational planner and node agent. */
 @Service
 public class DialogueService {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(DialogueService.class);
     public record NodeModel(
             @jakarta.validation.constraints.NotNull
             @jakarta.validation.constraints.Pattern(regexp = "deepseek-flash|deepseek-v4-pro") String model,
@@ -56,15 +57,18 @@ public class DialogueService {
     private final LibraryAccess library;
 
     private final AccountModelKeys accountKeys;
+    private final DialogueProfileJobs profileJobs;
 
     public DialogueService(LearningPreferences.Store preferences, LearningPreferenceEvidence learningEvidence,
                            ConversationRepository conversations, ObjectMapper mapper, StudyDataAccess studyData,
-                           SessionRepository sessions, AskService studyAnswers, UserMemory userMemory, LibraryAccess library, AccountModelKeys accountKeys,
+                           SessionRepository sessions, AskService studyAnswers, UserMemory userMemory, LibraryAccess library,
+                           AccountModelKeys accountKeys, DialogueProfileJobs profileJobs,
                            @Value("${agent.enabled:false}") boolean enabled,
                            @Value("${agent.base-url}") String baseUrl,
                            @Value("${agent.timeout-seconds:60}") int timeout,
                            @Value("${TEACHING_SCENE_TOKEN:}") String token) {
         this.accountKeys = accountKeys;
+        this.profileJobs = profileJobs;
         this.preferences = preferences;
         this.learningEvidence = learningEvidence;
         this.conversations = conversations;
@@ -129,6 +133,15 @@ public class DialogueService {
                                          String text, String timeZone, Consumer<String> progress, JsonNode nodeModel,
                                          Consumer<String> preview) {
         return respond(owner, conversation, session, text, timeZone, progress, message, nodeModel, preview);
+    }
+
+    void enqueueProfileAnalysis(UUID owner, UUID message, java.time.LocalDate observedOn) {
+        if (message == null) return;
+        try {
+            profileJobs.enqueue(owner, message, observedOn);
+        } catch (RuntimeException error) {
+            log.warn("画像分析任务登记失败，错误类型 {}", error.getClass().getSimpleName());
+        }
     }
 
     private Map<String, Object> respond(UUID owner, UUID conversation, UUID requestedSession,
@@ -243,10 +256,6 @@ public class DialogueService {
                 && recent.getLast().get("text").equals(text)) {
             sourceMessageId = UUID.fromString(recent.getLast().get("id"));
             body.put("sourceMessageId", sourceMessageId);
-            if (conversation != null) {
-                var sources = userMemory.profileSources(owner, conversation, sourceMessageId);
-                if (!sources.isEmpty()) body.put("profileSources", sources);
-            }
             recent.removeLast();
         }
         body.put("recent", recent);
@@ -267,6 +276,7 @@ public class DialogueService {
                     .header(StudyDataController.CAPABILITY, grant.token());
             if (prerequisite != null) request.header("X-Prerequisite-Capability", prerequisite.token());
             if (documents != null) request.header(LibraryAccess.HEADER, documents.token());
+            enqueueProfileAnalysis(owner, sourceMessageId, today);
             var prepared = request.body(body);
             response = progress == null
                     ? prepared.retrieve().body(JsonNode.class)
@@ -322,7 +332,6 @@ public class DialogueService {
                     result.put("studyHandoffId", requestId.toString());
                     learningEvidence.record(owner, conversation, sourceMessageId, text,
                             LearningPreferenceEvidence.Signal.read(response.path("preferenceSignal")));
-                    userMemory.recordReplySignals(owner, sourceMessageId, text, today, response);
                 }
                 return result;
             }
@@ -368,7 +377,6 @@ public class DialogueService {
             }
             if (currentTerm == null) learningEvidence.record(owner, conversation, sourceMessageId, text,
                     LearningPreferenceEvidence.Signal.read(response.path("preferenceSignal")));
-            userMemory.recordReplySignals(owner, sourceMessageId, text, today, response);
         } else if (currentTerm != null) {
             studyMeta.set(finishStudyAnswer(owner, null, null, text, response, studyNode, toolTrace));
         }

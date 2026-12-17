@@ -29,17 +29,16 @@ describe('Markdown 图片渲染', () => {
 
   it('受保护的图片会被拉取并渲染出来', async () => {
     const calls: Array<{ url: string; auth: string | null }> = [];
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      const headers = new Headers();
-      calls.push({ url, auth: headers.get('Authorization') });
+      const headers = new Headers(init?.headers);
+      calls.push({ url, auth: headers.get('X-Notes-Session') });
       return new Response(new Blob(['fake-png'], { type: 'image/png' }), {
         status: 200,
         headers: { 'Content-Type': 'image/png' },
       });
     }) as unknown as typeof fetch;
 
-    sessionStorage.setItem('notes-agent.token', 'tok-123');
 
     render(
       <Markdown text={'第一段\n\n![图片](/api/notes/images/abc)\n\n第二段'} />,
@@ -48,6 +47,7 @@ describe('Markdown 图片渲染', () => {
     const img = await waitFor(() => screen.getByRole('img'));
     expect(img.getAttribute('src')).toBe('blob:mock-object-url');
     expect(img.getAttribute('alt')).toBe('图片');
+    expect(calls[0]?.auth).toBe('cookie');
     expect(calls[0]?.url).toContain('/api/notes/images/abc');
   });
 

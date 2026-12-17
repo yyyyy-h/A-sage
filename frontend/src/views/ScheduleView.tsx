@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
-import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Columns3, Copy, Flag, GripVertical, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type FormEvent } from 'react';
+import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3, Columns3, Copy, Flag, GripVertical, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import {
   listEvents, listTaskSuggestions, listTasks, moveTask, removeEvent, removeTask, saveEvent, saveTask,
   type EventInput, type ScheduleEvent, type Task,
@@ -94,8 +94,20 @@ export default function ScheduleView({ view, onNavigate }: {
   const [title, setTitle] = useState('');
   const [editing, setEditing] = useState<Task>();
   const [dateFilter, setDateFilter] = useState('all');
-  const today = dateKey(new Date());
+  const [today, setToday] = useState(() => dateKey(new Date()));
+  useEffect(() => {
+    const refresh = () => setToday(dateKey(new Date()));
+    const midnight = new Date();
+    midnight.setHours(24, 0, 0, 0);
+    const timer = window.setTimeout(refresh, midnight.getTime() - Date.now() + 50);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [today]);
   const [day, setDay] = useState(today);
+  const [openWeek, setOpenWeek] = useState<string>();
   const [mode, setMode] = useState<Mode>('month');
   const [editor, setEditor] = useState<Editor>();
   const [detail, setDetail] = useState<CalendarDetail>();
@@ -211,20 +223,33 @@ export default function ScheduleView({ view, onNavigate }: {
   const days: string[] = [];
   for (let key = from; key < to; key = shift(key, 1)) days.push(key);
 
-  function renderDay(key: string) {
+  const defaultDay = day < today ? today : day;
+  function pastStyle(key: string): CSSProperties {
+    // ISO date-only strings use UTC, so daylight saving never changes the day count.
+    const daysAgo = (Date.parse(today) - Date.parse(key)) / 86400000;
+    return { '--depth': Math.min(1, 0.2 + daysAgo / 30) } as CSSProperties;
+  }
+
+  function renderDay(key: string, history = false) {
+    if (key < today && !history) {
+      if (mode === 'list') return null;
+      return <section key={key} className="schedule-day schedule-past" style={pastStyle(key)}>
+        <time dateTime={key} aria-label={dateLabel(key)}>{mode === 'day' ? dateLabel(key) : asDate(key).getDate()}</time>
+      </section>;
+    }
     const entries = events.filter((event) => event.startsAt.slice(0, 10) <= key && event.endsAt.slice(0, 16) > key + 'T00:00');
     const weekday = asDate(key).getDay();
     const dues = tasks.filter((task) => task.dueOn === key && task.status !== 'done');
     if (mode === 'list' && entries.length + dues.length === 0) return null;
     return (
-      <section key={key} className={`schedule-day ${key.slice(0, 7) !== day.slice(0, 7) && mode === 'month' ? 'outside-month' : ''}`}
+      <section key={key} className={`schedule-day ${history ? "schedule-history-day" : ""} ${key.slice(0, 7) !== day.slice(0, 7) && mode === 'month' ? 'outside-month' : ''}`}
         data-weekend={weekday === 0 || weekday === 6 || undefined} data-today={key === today || undefined}
-        {...dropArea(key)} onDrop={(event) => dropOnCalendar(event, key)}>
-        <button type="button" className="schedule-day-open" aria-label={`在 ${key} 新建日程`}
+        {...(!history && dropArea(key))} onDrop={history ? undefined : (event) => dropOnCalendar(event, key)}>
+        {!history && <button type="button" className="schedule-day-open" aria-label={`在 ${key} 新建日程`}
           onClick={() => openEditor(newEditor(key))}>
           <span className={key === today ? 'schedule-today' : ''}>{mode === 'day' || mode === 'list' ? dateLabel(key) : asDate(key).getDate()}</span>
           <Plus size={13} aria-hidden="true" />
-        </button>
+        </button>}
         {dues.map((task) => <button key={task.id} className="schedule-entry schedule-due" type="button"
           title={`${task.title} · 截止日`} aria-haspopup="dialog"
           aria-expanded={detail?.kind === 'due' && detail.task.id === task.id}
@@ -241,6 +266,27 @@ export default function ScheduleView({ view, onNavigate }: {
     );
   }
 
+  function renderWeek(week: string[]) {
+    const start = week[0];
+    if (week[6] >= today) return week.map((key) => renderDay(key));
+    const expanded = openWeek === start;
+    const label = dateLabel(start) + '至' + dateLabel(week[6]);
+    return <section key={start} className="schedule-history">
+      <button type="button" className="schedule-week-toggle" aria-expanded={expanded}
+        aria-label={`${expanded ? '收起' : '展开'} ${label} 的日程`} title={expanded ? '收起本周' : '查看这一周的日程'}
+        onClick={() => setOpenWeek(expanded ? undefined : start)}>
+        {week.map((key) => <time key={key} dateTime={key} style={pastStyle(key)}>{asDate(key).getDate()}</time>)}
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      <div className="schedule-history-body" inert={!expanded} aria-hidden={!expanded}>
+        <div>{week.map((key) => renderDay(key, true))}</div>
+      </div>
+    </section>;
+  }
+
+  const renderedDays = mode === 'month'
+    ? days.flatMap((_, i) => i % 7 === 0 ? renderWeek(days.slice(i, i + 7)) : [])
+    : days.map((key) => renderDay(key));
   return (
     <main className="schedule-page" onDragEnd={() => setDropTarget(undefined)}>
       <header className="schedule-header">
@@ -363,7 +409,7 @@ export default function ScheduleView({ view, onNavigate }: {
             <p>拖到日期上排期，或点击任务选择时间。</p>
             {pending.length === 0 && <p className="schedule-empty">暂无未排期任务</p>}
             {pending.map((task) => <button key={task.id} type="button" className="schedule-unscheduled" draggable
-              onDragStart={(event) => dragTask(event, task.id)} onClick={() => openEditor(newEditor(day, task))}>
+              onDragStart={(event) => dragTask(event, task.id)} onClick={() => openEditor(newEditor(defaultDay, task))}>
               <GripVertical size={15} aria-hidden="true" />{task.title}
             </button>)}
           </aside>
@@ -380,14 +426,13 @@ export default function ScheduleView({ view, onNavigate }: {
                 {modes.map((option) => <button type="button" key={option.id} aria-pressed={mode === option.id}
                   onClick={() => setMode(option.id)}>{option.label}</button>)}
               </div>
-              <button type="button" className="primary schedule-action" onClick={() => openEditor(newEditor(day))}><Plus size={16} />新建日程</button>
+              <button type="button" className="primary schedule-action" onClick={() => openEditor(newEditor(defaultDay))}><Plus size={16} />新建日程</button>
             </div>
             <div className="schedule-grid-scroll">
               <div key={`${mode}:${from}`} className={`schedule-grid schedule-view-${mode}`}>
                 {(mode === 'month' || mode === 'week') && weekdays.map((name) => <div key={name} className="schedule-weekday">周{name}</div>)}
-                {days.map(renderDay)}
-                {mode === 'list' && !events.length && !tasks.some((task) =>
-                  task.dueOn && task.dueOn >= from && task.dueOn < to && task.status !== 'done') && <p className="schedule-empty">当前月份暂无日程</p>}
+                {renderedDays}
+                {mode === 'list' && !renderedDays.some(Boolean) && <p className="schedule-empty">本月暂无可显示的日程</p>}
               </div>
             </div>
           </div>

@@ -1,5 +1,6 @@
+import { ThinkingIcon, ProgressTimeline, formatDuration } from '../components/ProgressTimeline';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUp, Check, FolderOpen, ListTree, Paperclip, Plus, Wrench } from 'lucide-react';
+import { ArrowUp, Check, FolderOpen, ListTree, Paperclip, Plus } from 'lucide-react';
 import {
   appendMessage,
   applyGoal,
@@ -9,7 +10,6 @@ import {
   createConversationNoteDraft,
   createTerm,
   getConversation,
-  getLibraryFile,
   getSimilar,
   lookupTerm,
   respondToDialogue,
@@ -55,11 +55,11 @@ import NoteMindMap from '../components/NoteMindMap';
 import NodeModelPicker, { readNodeModel } from '../components/NodeModelPicker';
 import PlanGraph from '../components/PlanGraph';
 import ChatAttachment from '../components/ChatAttachment';
+import { filesFromClipboard, filing, useAttachmentStatus } from '../components/chat-attachments';
 import VoiceInput from '../components/VoiceInput';
 import { LIBRARY_FILE_ACCEPT, LibraryPicker } from './LibraryView';
 
 type Attachment = Pick<LibraryFile, 'id' | 'name'>;
-const filing = (file: LibraryFile) => file.status === 'pending' || file.status === 'processing';
 
 function ComposerIcon({ kind }: { kind: 'attach' | 'library' | 'plan' }) {
   const Icon = { attach: Paperclip, library: FolderOpen, plan: ListTree }[kind];
@@ -131,6 +131,7 @@ function noteCard(id: number, draft: NoteDraft, usage?: HarnessCall[]): Extract<
 type DialogueProgress = { stages: DialogueProgressEvent[]; elapsedMs: number; receivedMs?: number; firstTextMs?: number; approach?: string; reasoning?: string };
 const dialogueStages: Record<DialogueStage, { label: string; detail: string }> = {
   planner: { label: '梳理问题与学习目标', detail: '规划 Agent 根据当前对话确定这轮的目标与回应重点。' },
+  profile_recall: { label: '查找相关记忆', detail: '从已授权的画像与近期状态中筛选与本轮有关的记录。' },
   node: { label: '组织回答', detail: '等待模型响应。' },
   web_search: { label: '检索网页', detail: '通过 DeepSeek 搜索公开网页，获取与问题相关的资料。' },
   search_notes: { label: '检索笔记', detail: '在当前账户的笔记里查找相关资料。' },
@@ -141,24 +142,14 @@ const dialogueStages: Record<DialogueStage, { label: string; detail: string }> =
   compression: { label: '整理早期对话', detail: '提取可以回查原话的学习线索。' },
 };
 
-function ThinkingIcon() {
-  return (
-    <svg className="thinking-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-         strokeWidth="1.65" aria-hidden="true">
-      <ellipse cx="12" cy="12" rx="5.6" ry="10" transform="rotate(45 12 12)" />
-      <ellipse cx="12" cy="12" rx="5.6" ry="10" transform="rotate(-45 12 12)" />
-      <circle cx="12" cy="12" r="1.35" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
 const thinkingLabel = '正在思考';
 const draftingLabel = '正在整理笔记和思维导图';
 const planningLabel = '正在规划学习路径';
 
-const isToolStage = (stage: DialogueStage) => stage !== 'planner' && stage !== 'node' && stage !== 'compression';
+const isToolStage = (stage: DialogueStage) =>
+  stage !== 'planner' && stage !== 'profile_recall' && stage !== 'node' && stage !== 'compression';
 
-function ProgressTimeline({ stages, active = false, writing = false }: {
+function DialogueTimeline({ stages, active = false, writing = false }: {
   stages: DialogueProgressEvent[]; active?: boolean; writing?: boolean;
 }) {
   const steps: { stage: DialogueStage; label?: string; detail: string; result?: string }[] = [];
@@ -186,26 +177,9 @@ function ProgressTimeline({ stages, active = false, writing = false }: {
     const detail = toolResultLabel({ tool: result.stage, status: result.status, resultCount: result.count });
     if (step?.stage === result.stage) step.result = detail;
   }
-  return (
-    <ol className="thinking-steps" aria-label="处理步骤">
-      {steps.length === 0 && !writing && (
-        <li><span className="thinking-step-title" aria-current={active ? 'step' : undefined}>正在准备本轮任务</span></li>
-      )}
-      {steps.map(({ stage, label, detail, result }, index) => {
-        const current = active && !writing && !result && index === steps.length - 1;
-        return (
-          <li key={index}>
-            <span className="thinking-step-title" aria-current={current ? 'step' : undefined}>{label ?? dialogueStages[stage].label}</span>
-            <p>{detail}</p>
-            {isToolStage(stage) && (
-              <span className="thinking-tool-result"><Wrench aria-hidden="true" size={13} />{result ?? (current ? '查询中' : '查询结果未记录')}</span>
-            )}
-          </li>
-        );
-      })}
-      {writing && <li><span className="thinking-step-title" aria-current="step">正在输出正文</span></li>}
-    </ol>
-  );
+  return <ProgressTimeline active={active} writing={writing} steps={steps.map(({ stage, label, ...step }) => ({
+    ...step, label: label ?? dialogueStages[stage].label, tool: isToolStage(stage),
+  }))} />;
 }
 
 function ThinkingMessage({ label, stages = [], startedAt, children, reasoning }: {
@@ -231,7 +205,7 @@ function ThinkingMessage({ label, stages = [], startedAt, children, reasoning }:
             </span>
           </summary>
           {reasoning && <details className="model-reasoning" open={children === undefined}><summary>模型思考过程</summary><p>{reasoning}</p></details>}
-          <ProgressTimeline stages={stages} active writing={children !== undefined} />
+          <DialogueTimeline stages={stages} active writing={children !== undefined} />
         </details>
         {children}
       </div>
@@ -241,9 +215,6 @@ function ThinkingMessage({ label, stages = [], startedAt, children, reasoning }:
 
 const duration = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
-
-const seconds = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
-const formatDuration = (ms: number) => ms < 1000 ? `${Math.round(ms)} 毫秒` : `${seconds.format(ms / 1000)} 秒`;
 
 const toolTimingLabels: Record<string, string> = {
   web_search: '网页检索', search_notes: '笔记检索', read_note_pages: '笔记原文', lookup_prerequisite: '前置概念查询',
@@ -316,7 +287,7 @@ function CompletedProgress({ progress, usage = [] }: { progress: DialogueProgres
         </dl>
       )}
       {stages.length > 0 && (
-        <ProgressTimeline stages={stages} />
+        <DialogueTimeline stages={stages} />
       )}
     </details>
   );
@@ -673,27 +644,7 @@ export default function ChatView({
 
   const status = session?.currentTermStatus ?? term?.status ?? 'idle';
 
-  const pendingFiles = attachments.filter(filing);
-  const pendingIds = pendingFiles.map((file) => file.id).join(',');
-  useEffect(() => {
-    if (!pendingIds) return;
-    let active = true;
-    const ids = pendingIds.split(',');
-    async function refresh() {
-      const results = await Promise.allSettled(ids.map(getLibraryFile));
-      if (!active) return;
-      setAttachments((files) => files.map((file) => {
-        const result = results[ids.indexOf(file.id)];
-        if (result?.status === 'fulfilled') return result.value;
-        if (result?.status === 'rejected' && result.reason instanceof ApiRequestError && result.reason.status === 404) {
-          return { ...file, status: 'failed' };
-        }
-        return file;
-      }));
-    }
-    const timer = window.setInterval(() => void refresh(), 1200);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [pendingIds]);
+  useAttachmentStatus(attachments, setAttachments);
 
   function attach(file: LibraryFile) {
     setPlanNextMessage(false);
@@ -1693,12 +1644,7 @@ export default function ChatView({
             placeholder={planNextMessage ? '输入想规划的学习主题' : placeholder}
             onChange={(e) => setInput(e.target.value)}
             onPaste={(event) => {
-              const clipboard = event.clipboardData;
-              const directFiles = Array.from(clipboard.files ?? []);
-              const files = directFiles.length > 0 ? directFiles : Array.from(clipboard.items ?? [])
-                .filter((item) => item.kind === 'file')
-                .map((item) => item.getAsFile())
-                .filter((file): file is File => file !== null);
+              const files = filesFromClipboard(event.clipboardData);
               if (!files.length) return;
               event.preventDefault();
               void attachUploads(files);

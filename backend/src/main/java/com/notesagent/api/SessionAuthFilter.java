@@ -27,6 +27,13 @@ public class SessionAuthFilter extends OncePerRequestFilter {
     /** 把原始 token 挂在请求上，供登出/改密码使用。 */
     public static final String ATTR_TOKEN = "notesagent.token";
 
+    static final String COOKIE = "notes_session";
+
+    // Only explicit same-origin API requests opt into ambient browser credentials.
+    static boolean browser(HttpServletRequest request) {
+        return "cookie".equals(request.getHeader("X-Notes-Session"));
+    }
+
     private final AuthService authService;
 
     public SessionAuthFilter(AuthService authService) {
@@ -37,7 +44,7 @@ public class SessionAuthFilter extends OncePerRequestFilter {
     protected void doFilterInternal(
             HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        String token = extractBearer(request);
+        String token = extractToken(request);
         if (token != null) {
             authService.resolveUserId(token).ifPresent(userId -> {
                 TenantContext.set(userId);
@@ -51,7 +58,15 @@ public class SessionAuthFilter extends OncePerRequestFilter {
         }
     }
 
-    private String extractBearer(HttpServletRequest request) {
+    private String extractToken(HttpServletRequest request) {
+        if (browser(request)) {
+            if (request.getCookies() != null) {
+                for (var cookie : request.getCookies()) {
+                    if (COOKIE.equals(cookie.getName())) return cookie.getValue();
+                }
+            }
+            return null;
+        }
         String header = request.getHeader("Authorization");
         if (header == null || !header.startsWith("Bearer ")) {
             return null;

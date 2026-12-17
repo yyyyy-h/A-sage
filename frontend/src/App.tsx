@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SlidersHorizontal, Trash2 } from 'lucide-react';
-import { getToken, setToken, type Conversation } from './api/client';
+import { api, watchSession, notifySessionChange, ApiRequestError, type Conversation } from './api/client';
 import {
   createConversation,
   deleteConversation,
@@ -32,10 +32,32 @@ const MOBILE_LAYOUT = '(max-width: 720px)';
  *
  * 会话存在服务端，换设备/刷新都能读回来（V8）。
  */
-export default function App() {
+export default function App({ initialSession }: { initialSession?: boolean } = {}) {
   const [showPreferences, setShowPreferences] = useState(false);
   const [showAccount, setShowAccount] = useState(false);
-  const [loggedIn, setLoggedIn] = useState(getToken() !== null);
+  const [loggedIn, setLoggedIn] = useState(initialSession);
+  useEffect(() => {
+    localStorage.removeItem('notes-agent.token');
+    sessionStorage.removeItem('notes-agent.token');
+    if (loggedIn !== undefined) return;
+    let cancelled = false;
+    let timer: number;
+    async function restore() {
+      try {
+        const user = await getCurrentUser();
+        if (cancelled) return;
+        setUsername(user.username);
+        setLoggedIn(true);
+      } catch (error) {
+        if (cancelled) return;
+        if (error instanceof ApiRequestError && error.status === 401) setLoggedIn(false);
+        else timer = window.setTimeout(restore, 3000);
+      }
+    }
+    void restore();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [loggedIn]);
+  useEffect(watchSession, [loggedIn]);
   const [username, setUsername] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState('');
@@ -125,7 +147,7 @@ export default function App() {
   useEffect(() => {
     if (!loggedIn) return;
     let active = true;
-    void getCurrentUser().then((user) => { if (active) setUsername(user.username); }).catch(() => undefined);
+    if (!username) void getCurrentUser().then((user) => { if (active) setUsername(user.username); }).catch(() => undefined);
     void listConversations().then(({ items }) => {
       if (!active) return;
       setConversations(items);
@@ -146,7 +168,7 @@ export default function App() {
     void createConversation().then((created) => {
       const current = readRoute();
       if (active && current.view === 'chat' && current.id === null) navigate({ view: 'chat', id: created.id }, true);
-      if (getToken() === null) return;
+      if (!active) return;
       void reload().catch(() => undefined);
     }).catch(() => undefined);
     return () => { active = false; };
@@ -193,8 +215,14 @@ export default function App() {
     }
   }
 
-  function logout() {
-    setToken(null);
+  async function logout() {
+    try {
+      await api('/api/auth/logout', { method: 'POST' });
+    } catch {
+      window.alert('暂时无法退出，请在服务恢复后重试。');
+      return;
+    }
+    notifySessionChange();
     sessionStorage.removeItem(ACTIVE_CONVERSATION_KEY);
     setConversations([]);
     setConversationsReady(false);
@@ -220,6 +248,7 @@ export default function App() {
     navigate({ view: 'notes', id }, replace);
   }
 
+  if (loggedIn === undefined) return <p role="status">正在连接服务，恢复登录…</p>;
   if (!loggedIn) {
     return <LoginView onLoggedIn={(name) => { setUsername(name); setLoggedIn(true); }} />;
   }

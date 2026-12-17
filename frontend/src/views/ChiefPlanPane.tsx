@@ -130,9 +130,10 @@ export default function ChiefPlanPane({ target, shown, range, onRange, reloadVer
   }
 
   const overlap = (block: PlanBlock, index: number) =>
-    blocks.some((other, i) => i !== index && other.start < block.end && other.end > block.start)
-    || scheduled.some((event) => !event.allDay && !event.replaceable && minuteAt(event.startsAt, day) < clockMinute(block.end)
-      && minuteAt(event.endsAt, day) > clockMinute(block.start));
+    blocks.some((other, i) => i !== index && other.start < block.end && other.end > block.start);
+  const overwritten = scheduled.filter((event) => !event.allDay && !event.replaceable &&
+    blocks.some((block) => minuteAt(event.startsAt, day) < clockMinute(block.end)
+      && minuteAt(event.endsAt, day) > clockMinute(block.start)));
   const invalid = blocks.some((block) => !block.start || !block.end || block.end <= block.start);
   const now = new Date();
   const minute = [now.getHours(), now.getMinutes()].map((part) => String(part).padStart(2, '0')).join(':');
@@ -241,7 +242,10 @@ export default function ChiefPlanPane({ target, shown, range, onRange, reloadVer
           <button type="button" className="ghost" disabled={invalid || !!busy}
             onClick={() => void run('正在保存…', () => saveDayPlan(day, draft.revision, edits), true)}>保存改动</button>
         </>}
-        {conflict && <span className="chief-plan-warning">有安排已过时或与固定日程冲突。</span>}
+        {conflict && <span className="chief-plan-warning">有安排已过时或草案内的时间重叠。</span>}
+        {!conflict && overwritten.length > 0 && <span className="chief-plan-warning">
+          确认后将覆盖「{overwritten[0].title}」{overwritten.length > 1 ? `等 ${overwritten.length} 项日程` : ''}
+        </span>}
         <button type="button" className="primary" disabled={!!edits || !!busy || conflict || !blocks.some((slot) => slot.kind === 'task')}
           onClick={() => void run('正在写入日历…', () => applyDayPlan(day, draft.revision))}>
           <CalendarCheck size={15} aria-hidden="true" />确认并写入日历

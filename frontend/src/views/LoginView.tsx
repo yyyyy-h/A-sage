@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { login, setToken } from '../api/client';
+import { login, notifySessionChange } from '../api/client';
 import { WorkspaceMark } from '../components/AppRail';
 
 /** 登录页。注册已关闭（D9），账号只能由管理入口创建。 */
@@ -15,7 +15,7 @@ export default function LoginView({ onLoggedIn }: { onLoggedIn: (username: strin
     setError(null);
     try {
       const result = await login(username, password);
-      setToken(result.token);
+      notifySessionChange();
       onLoggedIn(result.user.username);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));

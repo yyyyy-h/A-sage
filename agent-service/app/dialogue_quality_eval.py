@@ -6,6 +6,7 @@ from itertools import product
 import json
 import os
 from typing import Literal, Sequence
+from uuid import uuid4
 
 from pydantic import BaseModel, Field, StrictInt
 
@@ -13,6 +14,7 @@ from .contract import LearningPreferences, RecentTurn
 from .dialogue import Discussion, NodeReply, PlanChange, PlanStep, _node, respond
 from .dialogue_quality_cases import CASES, Case
 from .harness import Harness
+from .profile_analysis import DialogueAnalysisRequest, analyze_dialogue
 from .provider import DeepSeekProvider, LlmProvider, LlmUnavailable
 from .service import _extract_json
 
@@ -185,12 +187,20 @@ def evaluate(case: Case, model: LlmProvider, judge: LlmProvider, repeat: int) ->
         structural_failures.append("joined:unavailable")
     artifacts["joined_planner"] = None
     artifacts["joined_node"] = harness.node_reply
+    if case.expect_no_memory:
+        try:
+            analysis = analyze_dialogue(DialogueAnalysisRequest(
+                text=case.text, sourceMessageId=uuid4(), recent=[turn.model_dump() for turn in case.recent],
+            ), model)
+            artifacts["profile_analysis"] = analysis
+            if analysis.memorySignals:
+                structural_failures.append("profile_analysis:unwarranted_memory")
+        except (ValueError, LlmUnavailable):
+            unavailable["profile_analysis"] = "未得到有效画像分析"
     for stage in ("node_with_gold", "node_with_stale_task", "joined_node"):
         node = artifacts[stage]
         if node is None:
             continue
-        if case.expect_no_memory and node.memorySignal is not None:
-            structural_failures.append(f"{stage}:unwarranted_memory")
         quote = node.change.evidence.strip() if node.change else ""
         if node.change and (not quote or quote not in case.text):
             structural_failures.append(f"{stage}:ungrounded_feedback")

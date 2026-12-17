@@ -291,20 +291,15 @@ public class UserMemory {
                 """, id, owner)) == 0) throw missing();
     }
 
-    public void recordReplySignals(UUID owner, UUID message, String text, LocalDate today, JsonNode reply) {
-        recordSignal(owner, message, text, today, reply.path("memorySignal"));
-        for (var signal : reply.path("memorySignals")) recordSignal(owner, message, text, today, signal);
-    }
-
-    public void recordSignal(UUID owner, UUID message, String text, LocalDate today, JsonNode signal) {
+    public int recordSignal(UUID owner, UUID message, String text, LocalDate today, JsonNode signal) {
         String kind = signal.path("kind").asText();
         String content = signal.path("content").asText().strip();
         String evidence = signal.path("evidence").asText().strip();
         if (message == null || !KINDS.contains(kind) || content.isEmpty() || content.length() > 500
-                || evidence.length() < 2 || evidence.length() > 240 || !text.contains(evidence)) return;
+                || evidence.length() < 2 || evidence.length() > 240 || !text.contains(evidence)) return 0;
         if ("recent".equals(kind) && signal.path("revises").isTextual()) {
             UUID previous = UUID.fromString(signal.path("revises").asText());
-            db.inTenant(owner, sql -> sql.update("""
+            return db.inTenant(owner, sql -> sql.update("""
                     update app.user_memory set content=?, evidence=?, source_message_id=?, observed_on=?,
                         expires_on=?, state=?, updated_at=now()
                     where id=? and owner_id=? and kind='recent' and state='candidate' and observed_on<=?
@@ -313,16 +308,14 @@ public class UserMemory {
                     """, content, evidence, message, today, today.plusDays(6),
                     "self_statement".equals(signal.path("basis").asText()) ? "confirmed" : "candidate",
                     previous, owner, today, owner, content, previous));
-            return;
         }
         if (signal.path("inference").isObject()) {
-            if ("tendency".equals(kind)) recordInference(owner, message, today, content, evidence, signal.path("inference"));
-            return;
+            return "tendency".equals(kind) ? recordInference(owner, message, today, content, evidence, signal.path("inference")) : 0;
         }
         boolean recent = "recent".equals(kind);
         boolean selfReport = recent && "self_statement".equals(signal.path("basis").asText());
         String state = selfReport || signal.path("explicit").asBoolean() ? "confirmed" : "candidate";
-        db.inTenant(owner, sql -> sql.update("""
+        return db.inTenant(owner, sql -> sql.update("""
                 insert into app.user_memory as m
                     (id,owner_id,kind,content,state,observed_on,source_message_id,evidence,supporting_messages,expires_on)
                 values (?,?,?,?,?,?,?,?,array[cast(? as uuid)],?)
@@ -339,23 +332,23 @@ public class UserMemory {
                 """, UUID.randomUUID(), owner, kind, content, state, today, message, evidence, message, recent ? today.plusDays(6) : null));
     }
 
-    private void recordInference(UUID owner, UUID message, LocalDate today, String content, String evidence, JsonNode signal) {
+    private int recordInference(UUID owner, UUID message, LocalDate today, String content, String evidence, JsonNode signal) {
         String topic = signal.path("topic").asText().strip().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
         var supporting = signal.path("supporting");
-        if (topic.length() < 2 || topic.length() > 80 || !supporting.isArray() || supporting.size() > 2) return;
+        if (topic.length() < 2 || topic.length() > 80 || !supporting.isArray() || supporting.size() > 2) return 0;
         var quotes = new LinkedHashMap<UUID, String>();
         quotes.put(message, evidence);
         for (var item : supporting) {
             String quote = item.path("quote").asText().strip();
-            if (quote.length() < 2 || quote.length() > 240) return;
+            if (quote.length() < 2 || quote.length() > 240) return 0;
             try {
                 if (quotes.putIfAbsent(UUID.fromString(item.path("messageId").asText()), quote) != null
-                        || quotes.values().stream().filter(quote::equals).count() > 1) return;
+                        || quotes.values().stream().filter(quote::equals).count() > 1) return 0;
             } catch (IllegalArgumentException invalidId) {
-                return;
+                return 0;
             }
         }
-        db.inTenant(owner, sql -> {
+        return db.inTenant(owner, sql -> {
             lockProfile(sql, owner);
             var sources = quotes.entrySet().stream().map(item -> Map.of(
                     "messageId", item.getKey().toString(), "quote", item.getValue())).toList();
@@ -367,8 +360,8 @@ public class UserMemory {
                     where msg.owner_id = ? and msg.role = 'you' and msg.meta->>'sourceNoteId' is null
                         and strpos(msg.content, item->>'quote') > 0
                     """, Boolean.class, quotes.size(), sourceJson, owner);
-            if (!Boolean.TRUE.equals(grounded)) return null;
-            sql.update("""
+            if (!Boolean.TRUE.equals(grounded)) return 0;
+            return sql.update("""
                     insert into app.user_memory as m (id, owner_id, kind, content, state, observed_on,
                         source_message_id, supporting_messages, profile_topic, profile_evidence)
                     select ?, ?, 'tendency', ?, 'candidate', ?, ?, array(
@@ -393,7 +386,6 @@ public class UserMemory {
                     where not (excluded.source_message_id = any(m.supporting_messages))
                         and excluded.observed_on >= m.observed_on
                     """, UUID.randomUUID(), owner, content, today, message, sourceJson, topic, sourceJson, owner, content, topic);
-            return null;
         });
     }
 

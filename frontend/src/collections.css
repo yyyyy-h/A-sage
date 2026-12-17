@@ -120,7 +120,7 @@
 .collection-file-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .collection-file-controls { border-bottom: 1px solid var(--border); padding-block: 8px 12px; }
 .collection-file-controls .document-library-location { display: flex; align-items: center; flex-wrap: wrap; margin: 0; font-size: 12px; }
-.collection-file-controls select { margin: 0; padding-block: 4px; }
+.collection-file-controls .choice-menu { margin-inline-start: 6px; }
 .collection-content nav[aria-label='文件页码'] label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
 .collection-content nav[aria-label='文件页码'] label input { margin: 0; width: 4em; padding: 5px 6px; }
 .collection-back { display: none; }
@@ -144,8 +144,7 @@
   inset-inline-end: 0;
   top: calc(100% + 5px);
   z-index: 2;
-  width: max-content;
-  max-width: min(250px, 76vw);
+  width: min(245px, 76vw);
   padding: 8px;
   gap: 5px;
   border: 1px solid var(--border);
@@ -153,7 +152,7 @@
   background: var(--surface);
   box-shadow: var(--paper-shadow);
 }
-.collection-properties-panel select { width: 100%; max-width: none; margin: 0; }
+.collection-properties-panel .choice-menu { width: 100%; }
 .collection-workbench.notes-fullscreen .collection-grid { display: block; overflow-y: auto; }
 .collection-workbench.notes-fullscreen .collection-content { overflow: visible; width: min(100%, 980px); }
 
@@ -173,4 +172,58 @@
   .collection-workbench .collection-nav { border-bottom: 1px solid var(--border); }
   .collection-workbench .collection-content { padding: 14px 12px 24px; }
   .collection-properties-panel { inset-inline: 0 auto; }
+}
+
+/* Note navigation and reading motion stay local to the notes workspace. */
+.notes-page .notebook-item { position: relative; }
+.notes-page .notebook-item::before {
+  content: '';
+  position: absolute;
+  inset-block: 8px;
+  inset-inline-start: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  scale: 1 .4;
+  pointer-events: none;
+}
+.notes-page .notebook-item.active::before { opacity: 1; scale: 1; }
+.notes-page .note-list-loading, .notes-page .note-list-empty { font-size: 13px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .notes-page .notebook-item::before {
+    transition: opacity var(--motion-fast) ease, scale var(--motion-enter) var(--motion-ease);
+  }
+
+  .notes-page .collection-list-title,
+  .notes-page .notebook-item.active .collection-notebook-name > svg,
+  .notes-page :is(.note-content-head, .note-delete-confirm, .note-list-empty) {
+    animation: ui-reveal var(--motion-enter) var(--motion-ease);
+  }
+  .notes-page .note-reading-pane {
+    animation: ui-reveal 225ms var(--motion-ease);
+    --motion-slide: 6px;
+  }
+  .notes-page .note-list-loading {
+    animation: ui-fade-in var(--motion-fast) ease-out 110ms backwards;
+  }
+
+  /* Decreasing gaps give the cards momentum without holding up long lists. */
+  .notes-page .note-rows[data-notebook-arrival] > li:nth-child(-n + 8) {
+    animation: note-card-arrive var(--arrival-duration, 210ms) var(--motion-ease) var(--arrival-delay, 0ms) backwards;
+  }
+  .note-rows > li:nth-child(1) { --arrival-duration: 350ms; }
+  .note-rows > li:nth-child(2) { --arrival-delay: 85ms; --arrival-duration: 315ms; }
+  .note-rows > li:nth-child(3) { --arrival-delay: 148ms; --arrival-duration: 280ms; }
+  .note-rows > li:nth-child(4) { --arrival-delay: 194ms; --arrival-duration: 255ms; }
+  .note-rows > li:nth-child(5) { --arrival-delay: 226ms; --arrival-duration: 235ms; }
+  .note-rows > li:nth-child(6) { --arrival-delay: 248ms; --arrival-duration: 220ms; }
+  .note-rows > li:nth-child(7) { --arrival-delay: 263ms; }
+  .note-rows > li:nth-child(8) { --arrival-delay: 273ms; }
+  .notes-page .note-rows[data-notebook-arrival] > li:focus-within { animation: none; }
+}
+
+@keyframes note-card-arrive {
+  from { opacity: 0; translate: 0 24px; }
 }

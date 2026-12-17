@@ -139,6 +139,12 @@ public class DialogueTurns {
                 if (updated == 0) return;
             }
             if (plan != null) {
+                try {
+                    var zone = timeZone == null ? java.time.ZoneOffset.UTC : java.time.ZoneId.of(timeZone);
+                    dialogue.enqueueProfileAnalysis(owner, turn.id(), java.time.LocalDate.now(zone));
+                } catch (java.time.DateTimeException ignored) {
+                    // A malformed client time zone should not prevent the requested plan.
+                }
                 send(emitter, "stage", "plan");
                 completePlan(owner, conversation, turn.id(), attempt, plan, emitter);
                 return;

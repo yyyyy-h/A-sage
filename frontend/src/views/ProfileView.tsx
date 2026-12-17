@@ -1,3 +1,4 @@
+import ChoiceMenu from '../components/ChoiceMenu';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowDownRight, ArrowUpRight, BookOpen, CircleCheck, Clock3, Inbox, List, LogOut,
@@ -261,35 +262,30 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
                     <textarea data-profile-autofocus required rows={4} maxLength={500} value={draft.content}
                       onChange={(event) => setDraft({ ...draft, content: event.target.value })} />
                   </label>
-                  <label>类型
-                    <select value={draft.kind} onChange={(event) =>
-                      setDraft({ ...draft, kind: event.target.value as MemoryKind })}>
-                      {Object.entries(kinds).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
-                    </select>
-                  </label>
+                  <div className="profile-choice">类型
+                    <ChoiceMenu label="类型" value={draft.kind}
+                      options={Object.entries(kinds).map(([value, label]) => ({ value: value as MemoryKind, label }))}
+                      onChange={(kind) => setDraft({ ...draft, kind })} />
+                  </div>
                   <label>记录日期
                     <input type="date" required value={draft.observedOn}
                       onChange={(event) => setDraft({ ...draft, observedOn: event.target.value })} />
                   </label>
-                  <label>来源笔记本
-                    <select value={notebook} onChange={(event) => {
+                  <div className="profile-choice">来源笔记本
+                    <ChoiceMenu label="来源笔记本" value={notebook} onChange={(value) => {
                       setEntries([]);
-                      setNotebook(event.target.value);
+                      setNotebook(value);
                       setDraft({ ...draft, sourceNoteId: null });
-                    }}>
-                      <option value="">可选</option>
-                      <option value="unfiled">未分类</option>
-                      {notebooks.map((book) => <option key={book.id} value={book.id}>{book.name}</option>)}
-                    </select>
-                  </label>
-                  {notebook && <label>来源笔记
-                    <select value={draft.sourceNoteId ?? ''} onChange={(event) =>
-                      setDraft({ ...draft, sourceNoteId: event.target.value || null })}>
-                      <option value="">可选</option>
-                      {entries.filter((note) => note.personalContext ?? settings.notebookIds.includes(notebook)).map((note) =>
-                        <option key={note.id} value={note.id}>{note.title}</option>)}
-                    </select>
-                  </label>}
+                    }} options={[{ value: '', label: '可选' }, { value: 'unfiled', label: '未分类' },
+                      ...notebooks.map((book) => ({ value: book.id, label: book.name }))]} />
+                  </div>
+                  {notebook && <div className="profile-choice">来源笔记
+                    <ChoiceMenu label="来源笔记" value={draft.sourceNoteId ?? ''}
+                      onChange={(value) => setDraft({ ...draft, sourceNoteId: value || null })}
+                      options={[{ value: '', label: '可选' }, ...entries
+                        .filter((note) => note.personalContext ?? settings.notebookIds.includes(notebook))
+                        .map((note) => ({ value: note.id, label: note.title }))]} />
+                  </div>}
                   {draft.sourceNoteId && !notebook && (
                     <button type="button" className="ghost profile-unlink" onClick={() =>
                       setDraft({ ...draft, sourceNoteId: null })}>取消关联来源</button>

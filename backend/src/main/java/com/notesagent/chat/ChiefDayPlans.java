@@ -18,9 +18,11 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.io.ClassPathResource;
@@ -62,11 +64,26 @@ public class ChiefDayPlans {
         return db.readInTenant(owner, sql -> new DayView(read(sql, owner, day), calendar(sql, owner, day, now)));
     }
 
-    public DayView generate(UUID owner, LocalDate day, String zone, String instruction) {
-        return generate(owner, day, zone, instruction, List.of(), null, false, (sql, view) -> view);
+    <T> T confirm(UUID owner, LocalDate day, String zone, UUID revision, Contents contents, boolean apply,
+                  BiFunction<JdbcTemplate, DayView, T> finish) {
+        var current = get(owner, day, zone);
+        return save(owner, day, zone, revision, validate(contents), true, apply ? current : null, finish);
     }
 
-    <T> T generate(UUID owner, LocalDate day, String zone, String instruction, List<?> attachments, String approvedProposal, boolean applyNow, BiFunction<JdbcTemplate, DayView, T> finish) {
+    LocalDateTime localNow(String zone) {
+        try {
+            return LocalDateTime.now(clock.withZone(ZoneId.of(zone == null ? "UTC" : zone)));
+        } catch (DateTimeException failure) {
+            throw new ApiException(400, "CHIEF_PLAN_ZONE", "无法识别当前时区");
+        }
+    }
+
+    public DayView generate(UUID owner, LocalDate day, String zone, String instruction) {
+        return generate(owner, day, zone, instruction, List.of(), (label, detail) -> {}, (sql, view) -> view);
+    }
+
+    <T> T generate(UUID owner, LocalDate day, String zone, String instruction, List<?> attachments,
+                   BiConsumer<String, String> stage, BiFunction<JdbcTemplate, DayView, T> finish) {
         LocalDateTime now = requireDay(day, zone);
         var current = get(owner, day, zone);
         var earlier = db.readInTenant(owner, sql -> read(sql, owner, day.minusDays(1)));
@@ -75,17 +92,16 @@ public class ChiefDayPlans {
         context.put("localNow", now.withSecond(0).withNano(0));
         context.put("targetCalendar", current.calendar().stream().filter(event -> !event.replaceable()).toList());
         context.put("replaceableCalendar", current.calendar().stream().filter(CalendarBlock::replaceable).toList());
-        context.put("applyNow", applyNow);
         context.put("currentDraft", current.draft());
         context.put("previousDeferred", earlier == null ? List.of() : earlier.contents().deferred());
         context.put("instruction", instruction);
-        if (approvedProposal != null) context.put("approvedProposal", approvedProposal);
         if (!attachments.isEmpty()) context.put("attachments", attachments);
         context.put("recentConversation", db.readInTenant(owner, sql -> sql.queryForList("""
                 select question, left(answer, 1200) as answer from app.chief_of_staff_turns
                 where owner_id=? order by created_at desc, id desc limit 12
                 """, owner)).reversed());
 
+        stage.accept("整理时间安排", ChiefOfStaff.contextSummary(context) + "。目标日已有 " + current.calendar().size() + " 项日程。");
         LlmClient model = models.getIfAvailable();
         if (model == null) throw new ApiException(503, "CHIEF_MODEL_UNAVAILABLE", "幕僚长模型暂时不可用");
         Contents contents;
@@ -94,6 +110,7 @@ public class ChiefDayPlans {
             if (text.startsWith("```") && text.endsWith("```") && text.indexOf('\n') > 0) {
                 text = text.substring(text.indexOf('\n') + 1, text.length() - 3).strip();
             }
+            stage.accept("检查时间表", "核对起止时间、任务关联与留白。");
             JsonNode proposed = mapper.readTree(text);
             if (proposed == null || !proposed.isObject()) throw invalid();
             contents = validate(mapper.treeToValue(proposed, Contents.class));
@@ -102,7 +119,15 @@ public class ChiefDayPlans {
         } catch (LlmUnavailableException failure) {
             throw new ApiException(503, "CHIEF_PLAN_UNAVAILABLE", "幕僚长暂时无法生成规划，请稍后重试。");
         }
-        return save(owner, day, zone, current.draft() == null ? null : current.draft().revision(), contents, true, applyNow ? current : null, finish);
+        long tasks = contents.blocks().stream().filter(block -> "task".equals(block.kind())).count();
+        var tradeoff = contents.deferred().stream().filter(item -> !item.reason().isBlank())
+                .map(item -> "暂缓或等待「" + item.title() + "」：" + item.reason()).findFirst()
+                .or(() -> contents.blocks().stream().filter(block -> !block.reason().isBlank())
+                        .map(block -> block.start() + " " + block.title() + "：" + block.reason()).findFirst());
+        tradeoff.ifPresent(reason -> stage.accept("安排依据", reason));
+        stage.accept("保存规划草案",
+                tasks + " 项安排 · " + (contents.blocks().size() - tasks) + " 段留白 · " + contents.deferred().size() + " 项顺延或等待");
+        return save(owner, day, zone, current.draft() == null ? null : current.draft().revision(), contents, true, null, finish);
     }
 
     public DayView save(UUID owner, LocalDate day, String zone, UUID expected, Contents contents) {
@@ -154,7 +179,7 @@ public class ChiefDayPlans {
         if (contents.blocks().stream().noneMatch(block -> "task".equals(block.kind()))) {
             throw new ApiException(400, "CHIEF_PLAN_EMPTY", "规划没有可写入日历的任务，日程没有更改。");
         }
-        var fixed = events.stream().filter(event -> !event.allDay() && !event.replaceable()).toList();
+        var overlaps = new HashMap<UUID, LocalDateTime>();
         LocalDateTime previousEnd = null;
         for (Block block : contents.blocks()) {
             LocalDateTime start = day.atTime(LocalTime.parse(block.start()));
@@ -162,19 +187,19 @@ public class ChiefDayPlans {
             if (start.isBefore(now) || (previousEnd != null && start.isBefore(previousEnd))) {
                 throw new ApiException(409, "CHIEF_PLAN_TIME_CONFLICT", "「" + block.title() + "」的时间已过或与本版安排重叠，日程没有更改。");
             }
-            for (CalendarBlock event : fixed) {
-                if (event.startsAt().isBefore(end) && event.endsAt().isAfter(start)) {
-                    throw new ApiException(409, "CHIEF_PLAN_TIME_CONFLICT",
-                            "「" + block.title() + "」与已有日程「" + event.title() + "」冲突，日程没有更改。");
+            for (CalendarBlock event : events) {
+                if (!event.allDay() && event.startsAt().isBefore(end) && event.endsAt().isAfter(start)) {
+                    overlaps.putIfAbsent(event.id(), start);
                 }
             }
             previousEnd = end;
         }
 
         for (CalendarBlock event : events) {
-            if (event.replaceable()) {
-                sql.update("delete from app.workspace_events where id=? and owner_id=?", event.id(), owner);
-            }
+            LocalDateTime cutoff = overlaps.get(event.id());
+            if (event.allDay() || (!event.replaceable() && cutoff == null)) continue;
+
+            removeEvent(sql, owner, day, now, event, cutoff);
         }
         for (Block block : contents.blocks()) {
             if (!"task".equals(block.kind())) continue;
@@ -189,6 +214,82 @@ public class ChiefDayPlans {
                     """, UUID.randomUUID(), owner, block.taskId(), block.title(), block.reason(),
                     day.atTime(LocalTime.parse(block.start())), day.atTime(LocalTime.parse(block.end())), day);
         }
+    }
+
+    private void removeEvent(JdbcTemplate sql, UUID owner, LocalDate day, LocalDateTime now,
+                             CalendarBlock event, LocalDateTime cutoff) {
+        // Keep history and portions outside the confirmed day.
+        LocalDateTime midnight = day.plusDays(1).atStartOfDay();
+        if (event.endsAt().isAfter(midnight)) {
+            sql.update("""
+                    insert into app.workspace_events(id, owner_id, task_id, title, description, starts_at, ends_at, all_day)
+                    select ?, owner_id, task_id, title, description, ?, ends_at, false
+                    from app.workspace_events where id=? and owner_id=?
+                    """, UUID.randomUUID(), midnight, event.id(), owner);
+        }
+        if (cutoff != null && (event.startsAt().isBefore(now) || event.startsAt().toLocalDate().isBefore(day))) {
+            sql.update("update app.workspace_events set ends_at=? where id=? and owner_id=?", cutoff, event.id(), owner);
+        } else {
+            sql.update("delete from app.workspace_events where id=? and owner_id=?", event.id(), owner);
+        }
+    }
+
+    <T> T applyPatch(UUID owner, LocalDate day, String zone, SchedulePatch patch,
+                     BiFunction<JdbcTemplate, DayView, T> finish) {
+        return db.inTenant(owner, sql -> {
+            CalendarWriteLock.acquire(sql, owner);
+            var now = requireDay(day, zone);
+            var events = calendar(sql, owner, day, now);
+            try {
+                if (!patch.equals(SchedulePatch.preview(day, now, patch.changes(), events))) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException failure) {
+                throw new ApiException(409, "CHIEF_PATCH_CHANGED", "原日程、冲突范围或可用时间已变化，请重新确认调整方案。");
+            }
+            for (var event : patch.conflicts()) {
+                removeEvent(sql, owner, day, now, event, SchedulePatch.cutoff(day, patch.changes(), event));
+            }
+            for (var edit : patch.changes()) {
+                if ("cancel".equals(edit.action())) {
+                    sql.update("delete from app.workspace_events where owner_id=? and id=?", owner, edit.eventId());
+                    continue;
+                }
+                var start = day.atTime(LocalTime.parse(edit.start()));
+                var end = day.atTime(LocalTime.parse(edit.end()));
+                if ("move".equals(edit.action())) {
+                    sql.update("update app.workspace_events set starts_at=?, ends_at=? where owner_id=? and id=?",
+                            start, end, owner, edit.eventId());
+                } else {
+                    sql.update("""
+                            insert into app.workspace_events(id,owner_id,title,starts_at,ends_at,all_day,chief_plan_day)
+                            values (?,?,?,?,?,false,?)
+                            """, UUID.randomUUID(), owner, edit.title(), start, end, day);
+                }
+            }
+            var draft = read(sql, owner, day);
+            if (draft != null && draft.applied()) {
+                // Refresh the applied summary from real events. Keep independently edited drafts intact.
+                var blocks = sql.query("""
+                        select starts_at, ends_at, title, task_id, description from app.workspace_events
+                        where owner_id=? and chief_plan_day=? order by starts_at
+                        """, (rs, i) -> new Block(rs.getObject(1, LocalDateTime.class).format(MINUTE),
+                        rs.getObject(2, LocalDateTime.class).format(MINUTE), rs.getString(3), "task",
+                        rs.getObject(4, UUID.class), rs.getString(5)), owner, day);
+                var after = calendar(sql, owner, day, now);
+                for (Block block : draft.contents().blocks()) {
+                    if (!"buffer".equals(block.kind())) continue;
+                    var start = day.atTime(LocalTime.parse(block.start()));
+                    var end = day.atTime(LocalTime.parse(block.end()));
+                    if (after.stream().noneMatch(e -> !e.allDay() && e.startsAt().isBefore(end) && e.endsAt().isAfter(start))) {
+                        blocks.add(block);
+                    }
+                }
+                blocks.sort(Comparator.comparing(Block::start));
+                var contents = new Contents(blocks, draft.contents().deferred());
+                sql.update("update app.chief_day_plans set revision=?,contents=cast(? as jsonb) where owner_id=? and day=?",
+                        UUID.randomUUID(), encode(contents), owner, day);
+            }
+            return finish.apply(sql, new DayView(read(sql, owner, day), calendar(sql, owner, day, now)));
+        });
     }
 
     private List<CalendarBlock> calendar(JdbcTemplate sql, UUID owner, LocalDate day, LocalDateTime now) {
@@ -215,12 +316,7 @@ public class ChiefDayPlans {
     }
 
     private LocalDateTime requireDay(LocalDate day, String zone) {
-        LocalDateTime now;
-        try {
-            now = LocalDateTime.now(clock.withZone(ZoneId.of(zone == null ? "UTC" : zone)));
-        } catch (DateTimeException failure) {
-            throw new ApiException(400, "CHIEF_PLAN_ZONE", "无法识别当前时区");
-        }
+        LocalDateTime now = localNow(zone);
         if (!day.equals(now.toLocalDate()) && !day.equals(now.toLocalDate().plusDays(1))) {
             throw new ApiException(400, "CHIEF_PLAN_DAY", "请选择今天或明天");
         }
@@ -235,7 +331,7 @@ public class ChiefDayPlans {
         }
     }
 
-    private static Contents validate(Contents contents) {
+    static Contents validate(Contents contents) {
         if (contents == null || contents.blocks() == null || contents.deferred() == null
                 || contents.blocks().size() > 12 || contents.deferred().size() > 12) throw invalid();
         var blocks = contents.blocks().stream().map(block -> {

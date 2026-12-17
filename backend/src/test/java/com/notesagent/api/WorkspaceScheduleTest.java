@@ -182,8 +182,11 @@ class WorkspaceScheduleTest {
 
         mvc.perform(get(chat).header("Authorization", mine)).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].question").value("Deep work is easier in the morning."))
-                .andExpect(jsonPath("$[0].progress[0]").value("整理对话上下文"))
-                .andExpect(jsonPath("$[0].progress[2]").value("组织回复"))
+                .andExpect(jsonPath("$[0].progress[0].text").value("整理对话上下文"))
+                .andExpect(jsonPath("$[0].progress[2].detail").value(org.hamcrest.Matchers.containsString("近期对话 0 轮")))
+                .andExpect(jsonPath("$[0].progress[3].text").value("组织回复"))
+                .andExpect(jsonPath("$[0].progress[3].elapsedMs").isNumber())
+                .andExpect(jsonPath("$[0].progress[4].text").value("输出正文"))
                 .andExpect(jsonPath("$[1].answer").value("Schedule a buffer."))
                 .andExpect(jsonPath("$[2]").doesNotExist());
         mvc.perform(get(chat).header("Authorization", other)).andExpect(status().isOk())
@@ -222,14 +225,12 @@ class WorkspaceScheduleTest {
                 {"title":"Existing meeting","startsAt":"%sT11:30","endsAt":"%sT12:30","allDay":false}
                 """.formatted(day, day))).andExpect(status().isNoContent());
         String firstRevision = json.writeValueAsString(java.util.Map.of("revision", first));
-        mvc.perform(post(base + "/apply" + zone).header("Authorization", mine)
-                .contentType(APPLICATION_JSON).content(firstRevision)).andExpect(status().isConflict());
         mvc.perform(get(events).header("Authorization", mine)).andExpect(jsonPath("$[0].title").value("Existing meeting"))
                 .andExpect(jsonPath("$[1]").doesNotExist());
 
         var saved = mvc.perform(put(base + zone).header("Authorization", mine).contentType(APPLICATION_JSON)
                 .content(json.writeValueAsString(java.util.Map.of("revision", first, "contents",
-                        json.readTree(initial.replace("11:00", "12:45").replace("12:00", "13:30"))))))
+                        json.readTree(initial.replace("11:00", "11:15"))))))
                 .andExpect(status().isOk()).andReturn();
         String latest = json.readTree(saved.getResponse().getContentAsString()).get("draft").get("revision").asText();
         mvc.perform(post(base + "/apply" + zone).header("Authorization", mine)
@@ -241,9 +242,8 @@ class WorkspaceScheduleTest {
         }
         mvc.perform(get(events).header("Authorization", mine))
                 .andExpect(jsonPath("$[0].title").value("Prepare talk"))
-                .andExpect(jsonPath("$[1].title").value("Existing meeting"))
-                .andExpect(jsonPath("$[2].title").value("Review notes"))
-                .andExpect(jsonPath("$[3]").doesNotExist());
+                .andExpect(jsonPath("$[1].title").value("Review notes"))
+                .andExpect(jsonPath("$[2]").doesNotExist());
     }
 
     @Test
@@ -253,23 +253,14 @@ class WorkspaceScheduleTest {
         String chat = "/api/workspace/chief-chat";
         var day = java.time.LocalDate.now(java.time.ZoneOffset.UTC).plusDays(1);
         String proposalId = UUID.randomUUID().toString();
-        String approvedReply = "14:00 练习演示，14:30 整理反馈";
-        doAnswer(call -> {
-            java.util.function.Consumer<String> emit = call.getArgument(2);
-            emit.accept(approvedReply);
-            return null;
-        }).when(model).streamComplete(anyString(), anyString(), any());
-        var conversation = mvc.perform(post(chat).header("Authorization", mine).contentType(APPLICATION_JSON)
-                .content(chiefMessage(proposalId, "明天怎么排？"))).andReturn();
-        mvc.perform(asyncDispatch(conversation)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")));
-
-        when(model.complete(anyString(), anyString())).thenAnswer(call -> {
-            org.assertj.core.api.Assertions.assertThat(json.readTree(call.<String>getArgument(1))
-                    .path("approvedProposal").asText()).isEqualTo(approvedReply);
-            return new LlmClient.Completion("""
-                    {"blocks":[{"start":"14:00","end":"14:30","title":"练习演示","kind":"task","taskId":null,"reason":""}],"deferred":[]}
-                    """, 0, 0, "fake");
-        });
+        propose(mine, day, proposalId, """
+                {"blocks":[{"start":"14:00","end":"14:30","title":"练习演示","kind":"task","taskId":null,"reason":""}],"deferred":[]}
+                """);
+        mvc.perform(get(chat).header("Authorization", mine))
+                .andExpect(jsonPath("$[0].answer").value("安排如下"))
+                .andExpect(jsonPath("$[0].proposal.day").value(day.toString()))
+                .andExpect(jsonPath("$[0].proposal.contents.blocks[0].start").value("14:00"));
+        org.mockito.Mockito.clearInvocations(model);
         var body = json.writeValueAsString(java.util.Map.of("id", UUID.randomUUID(), "text", "好，就这样安排把",
                 "today", day.minusDays(1), "planDay", day, "zone", "UTC", "updatePlan", true, "proposalId", proposalId));
         var foreign = mvc.perform(post(chat).header("Authorization", other).contentType(APPLICATION_JSON).content(body)).andReturn();
@@ -280,10 +271,11 @@ class WorkspaceScheduleTest {
                 .andExpect(jsonPath("$.draft.applied").value(false))
                 .andExpect(jsonPath("$.draft.contents.blocks[0].title").value("练习演示"))
                 .andExpect(jsonPath("$.calendar").isEmpty());
+        org.mockito.Mockito.verifyNoInteractions(model);
     }
 
     @Test
-    void chatConfirmationReplacesChiefEventsAndPreservesFixedCalendar() throws Exception {
+    void chatConfirmationOverridesConflictsAndPreservesAdjacentEvents() throws Exception {
         String mine = auth();
         var day = java.time.LocalDate.now(java.time.ZoneOffset.UTC).plusDays(1);
         String base = "/api/workspace/day-plans/" + day;
@@ -304,25 +296,26 @@ class WorkspaceScheduleTest {
                 .content(json.writeValueAsString(java.util.Map.of("title", "Fixed meeting", "description", "",
                         "startsAt", day + "T10:15", "endsAt", day + "T11:00", "allDay", false)))).andExpect(status().isNoContent());
 
-        var scheduled = json.writeValueAsString(java.util.Map.of("id", UUID.randomUUID(), "text", "采用这版",
-                "today", day.minusDays(1), "planDay", day, "zone", "UTC", "applyPlan", true));
-        when(model.complete(anyString(), anyString())).thenAnswer(call -> {
-            var context = json.readTree(call.<String>getArgument(1));
-            org.assertj.core.api.Assertions.assertThat(context.path("replaceableCalendar").get(0).path("title").asText())
-                    .isEqualTo("Old plan");
-            org.assertj.core.api.Assertions.assertThat(context.path("targetCalendar").get(0).path("title").asText())
-                    .isEqualTo("Fixed meeting");
-            return new LlmClient.Completion(replacement, 0, 0, "fake");
-        });
-        var rejected = mvc.perform(post(chat).header("Authorization", mine).contentType(APPLICATION_JSON).content(scheduled)).andReturn();
+        mvc.perform(post(EVENTS).header("Authorization", mine).contentType(APPLICATION_JSON)
+                .content(json.writeValueAsString(java.util.Map.of("title", "Adjacent", "description", "",
+                        "startsAt", day + "T10:30", "endsAt", day + "T11:30", "allDay", false)))).andExpect(status().isNoContent());
+        String badId = UUID.randomUUID().toString();
+        String overlapping = replacement.replace("}]", "}," + json.readTree(original).path("blocks").get(0) + "]");
+        propose(mine, day, badId, overlapping);
+        var invalid = json.writeValueAsString(java.util.Map.of("id", UUID.randomUUID(), "text", "采用这版",
+                "today", day.minusDays(1), "planDay", day, "zone", "UTC", "applyPlan", true, "proposalId", badId));
+        var rejected = mvc.perform(post(chat).header("Authorization", mine).contentType(APPLICATION_JSON).content(invalid)).andReturn();
         mvc.perform(asyncDispatch(rejected)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:error")));
         mvc.perform(get(base + zone).header("Authorization", mine))
                 .andExpect(jsonPath("$.draft.revision").value(revision))
                 .andExpect(jsonPath("$.calendar[0].title").value("Old plan"))
                 .andExpect(jsonPath("$.calendar[1].title").value("Fixed meeting"));
 
-        doReturn(new LlmClient.Completion(replacement.replace("10:30", "10:15"), 0, 0, "fake"))
-                .when(model).complete(anyString(), anyString());
+        String goodId = UUID.randomUUID().toString();
+        propose(mine, day, goodId, replacement);
+        org.mockito.Mockito.clearInvocations(model);
+        var scheduled = json.writeValueAsString(java.util.Map.of("id", UUID.randomUUID(), "text", "采用这版",
+                "today", day.minusDays(1), "planDay", day, "zone", "UTC", "applyPlan", true, "proposalId", goodId));
         for (int i = 0; i < 2; i++) {
             var change = mvc.perform(post(chat).header("Authorization", mine).contentType(APPLICATION_JSON).content(scheduled)).andReturn();
             mvc.perform(asyncDispatch(change)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")));
@@ -330,12 +323,149 @@ class WorkspaceScheduleTest {
         mvc.perform(get(base + zone).header("Authorization", mine))
                 .andExpect(jsonPath("$.draft.applied").value(true))
                 .andExpect(jsonPath("$.calendar[0].title").value("New plan"))
-                .andExpect(jsonPath("$.calendar[1].title").value("Fixed meeting"))
+                .andExpect(jsonPath("$.calendar[0].endsAt").value(org.hamcrest.Matchers.startsWith(day + "T10:30")))
+                .andExpect(jsonPath("$.calendar[1].title").value("Adjacent"))
                 .andExpect(jsonPath("$.calendar[2]").doesNotExist());
         mvc.perform(get(EVENTS + "?from=" + day + "&to=" + day.plusDays(1)).header("Authorization", mine))
                 .andExpect(jsonPath("$[0].title").value("New plan"))
-                .andExpect(jsonPath("$[1].title").value("Fixed meeting"))
+                .andExpect(jsonPath("$[1].title").value("Adjacent"))
                 .andExpect(jsonPath("$[2]").doesNotExist());
+        org.mockito.Mockito.verifyNoInteractions(model);
+    }
+
+    @Test
+    void confirmationKeepsAllDayAndOutsideDayPortions() throws Exception {
+        String mine = auth();
+        var day = java.time.LocalDate.now(java.time.ZoneOffset.UTC).plusDays(1);
+        String base = "/api/workspace/day-plans/" + day;
+        for (boolean allDay : new boolean[]{true, false}) {
+            mvc.perform(post(EVENTS).header("Authorization", mine).contentType(APPLICATION_JSON)
+                    .content(json.writeValueAsString(java.util.Map.of("title", allDay ? "Holiday" : "Trip",
+                            "startsAt", allDay ? day + "T00:00" : day.minusDays(1) + "T22:00",
+                            "endsAt", day.plusDays(1) + (allDay ? "T00:00" : "T02:00"), "allDay", allDay))))
+                    .andExpect(status().isNoContent());
+        }
+        when(model.complete(anyString(), anyString())).thenReturn(new LlmClient.Completion("""
+                {"blocks":[{"start":"09:00","end":"10:00","title":"Talk","kind":"task","taskId":null,"reason":""}],"deferred":[]}
+                """, 0, 0, "fake"));
+        var generated = mvc.perform(post(base + "/generate?zone=UTC").header("Authorization", mine)
+                .contentType(APPLICATION_JSON).content("{}")).andExpect(status().isOk()).andReturn();
+        var revision = json.readTree(generated.getResponse().getContentAsString()).path("draft").path("revision");
+        mvc.perform(post(base + "/apply?zone=UTC").header("Authorization", mine).contentType(APPLICATION_JSON)
+                .content(json.writeValueAsString(java.util.Map.of("revision", revision))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.calendar[0].endsAt").value(org.hamcrest.Matchers.startsWith(day + "T09:00")))
+                .andExpect(jsonPath("$.calendar[1].title").value("Holiday"))
+                .andExpect(jsonPath("$.calendar[2].title").value("Talk"));
+        mvc.perform(get(EVENTS + "?from=" + day.plusDays(1) + "&to=" + day.plusDays(2)).header("Authorization", mine))
+                .andExpect(jsonPath("$[0].title").value("Trip"))
+                .andExpect(jsonPath("$[0].startsAt").value(org.hamcrest.Matchers.startsWith(day.plusDays(1) + "T00:00")))
+                .andExpect(jsonPath("$[0].endsAt").value(org.hamcrest.Matchers.startsWith(day.plusDays(1) + "T02:00")));
+    }
+
+    @Test
+    void editedDraftInvalidatesEarlierProposal() throws Exception {
+        String mine = auth();
+        var day = java.time.LocalDate.now(java.time.ZoneOffset.UTC).plusDays(1);
+        String base = "/api/workspace/day-plans/" + day;
+        String id = UUID.randomUUID().toString();
+        String contents = """
+                {"blocks":[{"start":"14:00","end":"14:30","title":"Original","kind":"task","reason":""}],"deferred":[]}
+                """;
+        propose(mine, day, id, contents);
+        when(model.complete(anyString(), anyString())).thenReturn(
+                new LlmClient.Completion(contents.replace("Original", "Changed"), 0, 0, "fake"));
+        mvc.perform(post(base + "/generate?zone=UTC").header("Authorization", mine)
+                .contentType(APPLICATION_JSON).content("{}")).andExpect(status().isOk());
+        var body = json.writeValueAsString(java.util.Map.of("id", UUID.randomUUID(), "text", "采用这版",
+                "today", day.minusDays(1), "planDay", day, "zone", "UTC", "applyPlan", true, "proposalId", id));
+        var request = mvc.perform(post("/api/workspace/chief-chat").header("Authorization", mine)
+                .contentType(APPLICATION_JSON).content(body)).andReturn();
+        mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:error")));
+        mvc.perform(get(base + "?zone=UTC").header("Authorization", mine))
+                .andExpect(jsonPath("$.draft.contents.blocks[0].title").value("Changed"))
+                .andExpect(jsonPath("$.calendar").isEmpty());
+    }
+
+    @Test
+    void partialConfirmationMovesByIdAndPreservesOtherChiefEvents() throws Exception {
+        String mine = auth();
+        var day = java.time.LocalDate.now(java.time.ZoneOffset.UTC).plusDays(1);
+        String base = "/api/workspace/day-plans/" + day;
+        String chat = "/api/workspace/chief-chat";
+        String initial = """
+                {"blocks":[
+                 {"start":"09:00","end":"10:00","title":"Focus","kind":"task","reason":"Keep notes"},
+                 {"start":"11:00","end":"12:00","title":"Focus","kind":"task","reason":""},
+                 {"start":"13:00","end":"14:00","title":"Cancel","kind":"task","reason":""},
+                 {"start":"15:00","end":"16:00","title":"Conflict","kind":"task","reason":""}],"deferred":[]}
+                """;
+        when(model.complete(anyString(), anyString())).thenReturn(new LlmClient.Completion(initial, 0, 0, "fake"));
+        var draft = mvc.perform(post(base + "/generate?zone=UTC").header("Authorization", mine)
+                .contentType(APPLICATION_JSON).content("{}")).andReturn();
+        var rev = json.readTree(draft.getResponse().getContentAsString()).at("/draft/revision");
+        var applied = mvc.perform(post(base + "/apply?zone=UTC").header("Authorization", mine)
+                .contentType(APPLICATION_JSON).content(json.writeValueAsString(java.util.Map.of("revision", rev))))
+                .andExpect(status().isOk()).andReturn();
+        var events = json.readTree(applied.getResponse().getContentAsString()).path("calendar");
+        String id = UUID.randomUUID().toString();
+        propose(mine, day, id, """
+                [{"action":"move","eventId":"%s","start":"15:30","end":"16:30"},
+                 {"action":"cancel","eventId":"%s"},{"action":"add","title":"Walk","start":"17:00","end":"17:30"}]
+                """.formatted(events.at("/0/id").asText(), events.at("/2/id").asText()));
+        mvc.perform(get(chat).header("Authorization", mine))
+                .andExpect(jsonPath("$[0].proposal.patch.conflicts[0].title").value("Conflict"));
+        String body = json.writeValueAsString(java.util.Map.of("id", UUID.randomUUID(), "text", "确认",
+                "today", day.minusDays(1), "planDay", day, "zone", "UTC", "applyPlan", true, "proposalId", id));
+        org.mockito.Mockito.clearInvocations(model);
+        for (int i = 0; i < 2; i++) {
+            var request = mvc.perform(post(chat).header("Authorization", mine).contentType(APPLICATION_JSON).content(body)).andReturn();
+            mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")));
+        }
+        org.mockito.Mockito.verifyNoInteractions(model);
+        mvc.perform(get(base + "?zone=UTC").header("Authorization", mine))
+                .andExpect(jsonPath("$.calendar.length()").value(3))
+                .andExpect(jsonPath("$.calendar[0].id").value(events.at("/1/id").asText()))
+                .andExpect(jsonPath("$.calendar[1].id").value(events.at("/0/id").asText()))
+                .andExpect(jsonPath("$.calendar[2].title").value("Walk"))
+                .andExpect(jsonPath("$.draft.contents.blocks[1].start").value("15:30"))
+                .andExpect(jsonPath("$.draft.contents.blocks[1].reason").value("Keep notes"));
+    }
+
+    @Test
+    void partialConfirmationRejectsNewConflictsWithoutDeletingThem() throws Exception {
+        String mine = auth();
+        var day = java.time.LocalDate.now(java.time.ZoneOffset.UTC).plusDays(1);
+        String id = UUID.randomUUID().toString();
+        propose(mine, day, id, """
+                [{"action":"add","title":"Walk","start":"17:00","end":"17:30"}]
+                """);
+        mvc.perform(post(EVENTS).header("Authorization", mine).contentType(APPLICATION_JSON).content("""
+                {"title":"New meeting","startsAt":"%sT17:15","endsAt":"%sT18:00","allDay":false}
+                """.formatted(day, day))).andExpect(status().isNoContent());
+        var body = json.writeValueAsString(java.util.Map.of("id", UUID.randomUUID(), "text", "确认",
+                "today", day.minusDays(1), "planDay", day, "zone", "UTC", "applyPlan", true, "proposalId", id));
+        var request = mvc.perform(post("/api/workspace/chief-chat").header("Authorization", mine)
+                .contentType(APPLICATION_JSON).content(body)).andReturn();
+        mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:error")));
+        mvc.perform(get("/api/workspace/day-plans/" + day + "?zone=UTC").header("Authorization", mine))
+                .andExpect(jsonPath("$.calendar.length()").value(1))
+                .andExpect(jsonPath("$.calendar[0].title").value("New meeting"));
+    }
+
+    private void propose(String mine, java.time.LocalDate day, String id, String contents) throws Exception {
+        doAnswer(call -> {
+            java.util.function.Consumer<String> emit = call.getArgument(2);
+            emit.accept("安排如下<sche");
+            emit.accept("dule>" + json.writeValueAsString(java.util.Map.of("day", day.toString(),
+                    contents.strip().startsWith("[") ? "changes" : "contents", json.readTree(contents))) + "</schedule>");
+            return null;
+        }).when(model).streamComplete(anyString(), anyString(), any());
+        var request = mvc.perform(post("/api/workspace/chief-chat").header("Authorization", mine)
+                .contentType(APPLICATION_JSON).content(json.writeValueAsString(java.util.Map.of(
+                        "id", id, "text", "明天怎么排？", "today", day.minusDays(1), "zone", "UTC")))).andReturn();
+        mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("<sche"))));
     }
 
     private String chiefMessage(String id, String text) throws Exception {

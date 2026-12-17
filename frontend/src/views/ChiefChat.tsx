@@ -1,6 +1,7 @@
+import { ThinkingIcon, ProgressTimeline, formatDuration } from '../components/ProgressTimeline';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { ArrowUp, ChevronDown, ChevronUp, Check, Orbit, Paperclip, Sparkles, X } from 'lucide-react';
-import { chiefChatHistory, sendChiefMessage, type ChiefTurn } from '../api/chief-chat';
+import { ArrowUp, ChevronDown, ChevronUp, Check, Paperclip, Sparkles, X } from 'lucide-react';
+import { chiefChatHistory, sendChiefMessage, type ChiefProposal, type ChiefStep, type ChiefTurn } from '../api/chief-chat';
 import { localDayKey } from '../api/chief-plans';
 import type { TaskSuggestion } from '../api/schedule';
 import Markdown from '../components/Markdown';
@@ -9,35 +10,64 @@ import { filesFromClipboard, useAttachmentStatus } from '../components/chat-atta
 import { libraryFileUrl, uploadLibraryFile, type LibraryFile } from '../api/client';
 import type { PlanDay } from './ChiefPlanPane';
 
-type PlanProposal = { id: string; target: PlanDay };
+type PlanProposal = { id: string; partial: boolean; target: PlanDay };
 
 type Draft = { id: string; text: string; suggestionId?: string; suggestionTitle?: string; planDay?: string; proposalId?: string; updatePlan: boolean; applyPlan: boolean; attachmentIds: string[] };
 
 function latestPlanProposal(turn: ChiefTurn | undefined, topic: PlanDay | null): PlanProposal | undefined {
-  if (!turn || (turn.answer.match(/(?<!\d)(?:[01]?\d|2[0-3])[:：][0-5]\d(?!\d)/g) ?? []).length < 2) return;
-  const date = new Date(turn.createdAt);
-  if (!Number.isFinite(date.getTime())) return;
-  const headings = turn.answer.match(/(?:今天|今日|明天|明日)(?:的)?(?:安排|规划|日程|执行清单|时间表)/g);
-  const text = headings?.join(' ') ?? `${turn.answer}\n${turn.question}`;
-  const todayMentioned = /今天|今日/.test(text);
-  const tomorrowMentioned = /明天|明日/.test(text);
-  const day = todayMentioned === tomorrowMentioned ? topic?.day
-    : localDayKey(new Date(date.getFullYear(), date.getMonth(), date.getDate() + Number(tomorrowMentioned)));
-  if (!day) return;
+  if (!turn?.proposal) return;
+  const { day } = turn.proposal;
   const now = new Date();
   const today = localDayKey(now);
   const tomorrow = localDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
   if ((day !== today && day !== tomorrow) || (topic && day !== topic.day)) return;
-  return { id: turn.id, target: { day, label: day === today ? '今日' : '明日' } };
+  return { id: turn.id, partial: !!turn.proposal.patch, target: { day, label: day === today ? '今日' : '明日' } };
 }
 
 function confirmsPlan(input: string) {
   const compact = input.replace(/[\s，,。.!！、]/g, '');
-  return /^(?:好的?|可以|行|嗯|对|没问题)?(?:那)?(?:就)?(?:(?:按(?:照)?(?:刚才(?:说的)?|这个(?:方案|安排)?|这一?版|上面(?:的方案)?|这样|这个计划))|这样|这么)(?:来|安排|排|执行|定)(?:吧|把|了|就行|就好)?$/.test(compact);
+  // Only standalone approvals may write. Qualifiers and edits stay in discussion.
+  return /^(?:好的?|可以|行|嗯|对|没问题)?(?:那)?(?:就)?(?:(?:按(?:照)?(?:刚才(?:说的|商量的|讨论的)?|这个(?:方案|安排)?|这一?版|上面(?:的方案)?|这样|这个计划)|这样|这么)(?:来|安排|排|执行|定|改|调整|写入日历)|确认(?:写入日历|这版安排|调整|修改|变更)?|采用这版|写入日历)(?:吧|把|了|就行|就好)?$/.test(compact);
+}
+
+function ProposalCard({ proposal }: { proposal: ChiefProposal }) {
+  const patch = proposal.patch;
+  if (patch) {
+    const labels = { move: '改期', add: '新增', cancel: '取消' };
+    const range = (e: { startsAt: string; endsAt: string }) =>
+      [e.startsAt, e.endsAt].map(t => t.startsWith(proposal.day) ? t.slice(11, 16) : t.slice(5, 16).replace('T', ' ')).join('–');
+    return <section className="chief-proposal chief-patch" aria-label={proposal.day + ' 局部调整'}>
+      <header><strong>{proposal.day}</strong><span>局部调整 · {patch.changes.length} 项</span></header>
+      {patch.changes.map((edit, i) => {
+        const original = patch.originals.find(e => e.id === edit.eventId);
+        return <div key={i} data-action={edit.action}>
+          <span>{labels[edit.action]}</span>
+          <div><strong>{edit.title}</strong><small>
+            {original && range(original)}{original && edit.start && ' → '}
+            {edit.start && <b>{edit.start}–{edit.end}</b>}
+          </small></div>
+        </div>;
+      })}
+      {patch.conflicts.map(event => <div key={event.id} data-action="cancel">
+        <span>覆盖</span><div><strong>{event.title}</strong><small>{range(event)}</small></div>
+      </div>)}
+    </section>;
+  }
+  const { blocks, deferred } = proposal.contents;
+  return <section className="chief-proposal" aria-label={proposal.day + ' 日程方案'}>
+    <header><strong>{proposal.day}</strong><span>日程方案</span></header>
+    {blocks.map(block => <div key={block.start} data-buffer={block.kind === 'buffer' || undefined}>
+      <time>{block.start}–{block.end}</time>
+      <div><strong>{block.kind === 'buffer' && '留白 · '}{block.title}</strong>
+        {block.reason && <small>{block.reason}</small>}</div>
+    </div>)}
+    {!!deferred.length && <details><summary>顺延或等待 · {deferred.length} 项</summary>
+      {deferred.map((item, i) => <p key={i}>{item.title} · {item.reason}</p>)}</details>}
+  </section>;
 }
 
 function ChiefProgress({ stages, active = false, writing = false }: {
-  stages: string[]; active?: boolean; writing?: boolean;
+  stages: (ChiefStep | string)[]; active?: boolean; writing?: boolean;
 }) {
   const [startedAt] = useState(() => performance.now());
   const [elapsed, setElapsed] = useState(0);
@@ -47,26 +77,22 @@ function ChiefProgress({ stages, active = false, writing = false }: {
     return () => window.clearInterval(timer);
   }, [active, startedAt]);
 
-  const steps = writing ? [...stages, '正在输出正文'] : stages.length ? stages : ['正在准备本轮回复'];
+  const steps = stages.map((step) => typeof step === 'string' ? { label: step, elapsedMs: null }
+    : { label: step.text, detail: step.detail, elapsedMs: step.elapsedMs });
+  const duration = steps.every(step => step.elapsedMs != null)
+    ? formatDuration(steps.reduce((sum, step) => sum + (step.elapsedMs ?? 0), 0)) : null;
+  const showWriting = writing && steps.at(-1)?.label !== '输出正文';
   const label = active ? '正在思考' : '已完成处理';
   return (
     <details className={`chief-chat-progress thinking-summary${active ? ' thinking-progress' : ''}`}
       open={active} data-active={active}>
       <summary>
-        {active ? <Orbit className="thinking-icon" aria-hidden="true" /> : <Check className="thinking-icon" aria-hidden="true" />}
+        {active ? <ThinkingIcon /> : <Check className="thinking-icon" aria-hidden="true" />}
         <span className="chief-progress-label">{label}</span>
-        <span className="thinking-elapsed">· {active ? `${elapsed} 秒` : `${stages.length} 步`}</span>
+        <span className="thinking-elapsed">· {active ? `${elapsed} 秒` : duration ?? `${stages.length} 步`}</span>
       </summary>
-      {active && <span className="chief-progress-announcement" role="status">{steps.at(-1)}</span>}
-      <ol className="thinking-steps" aria-label="处理步骤">
-        {steps.map((stage, index) => (
-          <li key={index}>
-            <span className="thinking-step-title" aria-current={active && index === steps.length - 1 ? 'step' : undefined}>
-              {stage}
-            </span>
-          </li>
-        ))}
-      </ol>
+      {active && <span className="chief-progress-announcement" role="status">{steps.at(-1)?.label ?? '正在准备本轮回复'}</span>}
+      <ProgressTimeline steps={steps} active={active} writing={showWriting} />
     </details>
   );
 }
@@ -84,7 +110,7 @@ export default function ChiefChat({ discussion, planDiscussion, onClearDiscussio
   const [attachments, setAttachments] = useState<LibraryFile[]>([]);
   const [uploading, setUploading] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [stages, setStages] = useState<string[]>([]);
+  const [stages, setStages] = useState<ChiefStep[]>([]);
   useAttachmentStatus(attachments, setAttachments);
   const [preview, setPreview] = useState('');
   const [error, setError] = useState('');
@@ -169,9 +195,9 @@ export default function ChiefChat({ discussion, planDiscussion, onClearDiscussio
   async function send(mode: 'chat' | 'draft' | 'calendar' = 'chat') {
     const applyPlan = mode === 'calendar' || (mode === 'chat' && !!proposal && attachments.length === 0 && confirmsPlan(input));
     const updatePlan = mode === 'draft';
-    const approved = applyPlan || updatePlan ? proposal : undefined;
+    const approved = applyPlan || (updatePlan && !input.trim() && !attachments.length) ? proposal : undefined;
     const typed = input.trim();
-    const text = typed || (applyPlan ? '按这版安排更新当天日程。'
+    const text = typed || (applyPlan ? (proposal?.partial ? '确认局部调整' : '按这版安排更新当天日程。')
       : updatePlan ? '根据我们刚才讨论的安排更新当天草案。'
       : attachments.length ? '请阅读我附上的文件，并概括主要内容。' : '');
     if (!text || blocked) return;
@@ -196,8 +222,8 @@ export default function ChiefChat({ discussion, planDiscussion, onClearDiscussio
         proposalId: draft.proposalId, updatePlan: draft.updatePlan, applyPlan: draft.applyPlan, attachmentIds: draft.attachmentIds }, (fragment) => {
         setPreview((current) => current + fragment);
         followTranscript();
-      }, (stage) => {
-        setStages((current) => [...current, stage]);
+      }, (stage, finished) => {
+        setStages((current) => [...(finished ? current.slice(0, -1) : current), stage]);
         followTranscript();
       });
       setTurns((current) => current.some(({ id }) => saved.id === id) ? current : [...current, saved]);
@@ -246,9 +272,12 @@ export default function ChiefChat({ discussion, planDiscussion, onClearDiscussio
             <div className="chief-chat-answer">
               {!!turn.progress?.length && <ChiefProgress stages={turn.progress} />}
               <Markdown text={turn.answer} />
-              {proposal?.id === turn.id && !pending && <button type="button" className="ghost chief-chat-plan-action"
+              {turn.proposal && <ProposalCard proposal={turn.proposal} />}
+              {proposal?.id === turn.id && !pending && <>
+                <small className="chief-proposal-note">{proposal.partial ? '只调整上方列出的日程，其余安排保持不变。' : '确认后将替换当天尚未开始的幕僚长安排，并覆盖冲突日程。留白不写入日历。'}</small>
+                <button type="button" className="ghost chief-chat-plan-action"
                 disabled={blocked || !!input.trim() || attachments.length > 0}
-                onClick={() => void send('calendar')}>用这版更新{proposal.target.label}日程</button>}
+                onClick={() => void send('calendar')}>{proposal.partial ? '确认局部调整' : `用这版更新${proposal.target.label}日程`}</button></>}
             </div>
           </article>)}
           {pending && <article className="chief-chat-turn">
@@ -268,7 +297,7 @@ export default function ChiefChat({ discussion, planDiscussion, onClearDiscussio
       <form className="chief-chat-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void send(); }}>
         {(discussion || planDiscussion) && <div className="chief-chat-topic">
           <span>{planDiscussion ? `讨论 · ${planDiscussion.label}安排` : `讨论 · ${discussion?.item.title}`}</span>
-          {planDiscussion && <button type="button" className="ghost" disabled={blocked}
+          {planDiscussion && !proposal?.partial && <button type="button" className="ghost" disabled={blocked}
             onClick={() => void send('draft')}>更新草案</button>}
           <button type="button" className="ghost" aria-label={planDiscussion ? '取消规划改稿' : '移除建议引用'} disabled={!!pending}
             onClick={onClearDiscussion}><X size={14} /></button>

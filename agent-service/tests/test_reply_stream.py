@@ -33,6 +33,22 @@ def test_study_handoff_does_not_preview_a_provisional_answer():
     assert events == []
 
 
+@pytest.mark.parametrize("kind", ["intent", "tension", "core_confusion", "progress", "new_topic"])
+def test_ordinary_change_still_streams_the_answer_before_completion(kind):
+    events = []
+    stream = ReplyStream(events.append, events.append)
+    header = json.dumps({
+        "change": {"kind": kind, "evidence": "换个话题", "impact": "讨论新问题"},
+        "local": {"confusion": '内部字段里的 "answer" 不属于正文'},
+        "approach": None,
+    }, ensure_ascii=False)
+    for char in header[:-1] + ', "answer":"先说结论':
+        stream.feed(char)
+    assert "".join(events) == "先说结论"
+    stream.feed('，再解释。","memorySignal":null}')
+    assert "".join(events) == "先说结论，再解释。"
+
+
 def test_provider_forwards_content_before_completion_and_preserves_usage(monkeypatch):
     events = []
 

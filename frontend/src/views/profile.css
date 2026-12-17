@@ -220,7 +220,7 @@ button.profile-settings-row {
 .profile-dialog-header h2 { margin: 0; font-size: 16px; }
 .profile-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
 .profile-form-wide, .profile-form > [role='alert'] { grid-column: 1 / -1; }
-.profile-form label { display: grid; min-width: 0; gap: 4px; margin: 0; color: var(--muted); font-size: 12px; }
+.profile-form :is(label, .profile-choice) { display: grid; min-width: 0; gap: 4px; margin: 0; color: var(--muted); font-size: 12px; }
 
 .profile-form :is(select, input, textarea) {
   width: 100%;

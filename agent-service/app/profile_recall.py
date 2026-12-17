@@ -1,11 +1,15 @@
 """Select relevant authorized observations when the available profile exceeds the node budget."""
-from .provider import LlmUnavailable
+from .provider import DeepSeekProvider, LlmUnavailable
 from .service import _extract_json
 
 
 def select_profile(request, harness):
     scores = {}
     pool = request.profilePool
+    provider = harness.provider
+    if isinstance(provider, DeepSeekProvider):
+        provider = DeepSeekProvider(provider.api_key, provider.model, provider.base_url, provider.timeout,
+                                    thinking=False, temperature=0)
     for start in range(0, len(pool), 48):
         batch = pool[start:start + 48]
         context = {"question": request.text, "recent": [t.text[:320] for t in request.recent[-2:]],
@@ -28,7 +32,7 @@ def select_profile(request, harness):
             return selected
 
         try:
-            scores.update(harness.invoke("planner", "profile-recall-v1", context, parse))
+            scores.update(harness.invoke("profile_recall", "profile-recall-v1", context, parse, provider=provider))
         except (LlmUnavailable, ValueError, AttributeError):
             return request.model_copy(update={"profilePool": []})
     selected = [pool[idx] for idx in sorted(scores, key=scores.get, reverse=True)]
