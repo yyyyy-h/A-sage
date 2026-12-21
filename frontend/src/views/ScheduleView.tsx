@@ -1,3 +1,4 @@
+import { OutcomeButtons, saveMarks } from './PlanningReview';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type FormEvent } from 'react';
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3, Columns3, Copy, Flag, GripVertical, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import {
@@ -475,6 +476,8 @@ export default function ScheduleView({ view, onNavigate }: {
             onClick={() => openEditor(newEditor(detail.day, detail.task))}><Plus size={15} />安排日程</button>}
         </> : <>
           <p className="schedule-detail-meta"><CalendarDays size={15} aria-hidden="true" />{eventDateLabel(detail.entry)}</p>
+          {detail.entry.feedbackVersion && <OutcomeButtons entry={detail.entry} disabled={busy}
+            onChange={entry => void mutate(() => saveMarks([entry]), closeDetail)} />}
           {detail.entry.description && <p className="schedule-detail-description">{detail.entry.description}</p>}
           {detail.entry.taskId && <p className="schedule-detail-meta">关联任务 · {tasks.find(({ id }) => id === detail.entry.taskId)?.title ?? detail.entry.title}</p>}
         </>}

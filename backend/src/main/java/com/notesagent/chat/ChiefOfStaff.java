@@ -43,14 +43,16 @@ public class ChiefOfStaff {
     private final ObjectProvider<LlmClient> models;
     private final ObjectMapper mapper;
     private final UserMemory memory;
+    private final DailyBrief briefs;
     private final String prompt;
 
-    public ChiefOfStaff(TenantAwareJdbc db, ObjectProvider<LlmClient> models, ObjectMapper mapper, UserMemory memory)
+    public ChiefOfStaff(TenantAwareJdbc db, ObjectProvider<LlmClient> models, ObjectMapper mapper, UserMemory memory, DailyBrief briefs)
             throws IOException {
         this.db = db;
         this.models = models;
         this.mapper = mapper;
         this.memory = memory;
+        this.briefs = briefs;
         this.prompt = new ClassPathResource("workspace-chief-of-staff.md").getContentAsString(StandardCharsets.UTF_8);
     }
 
@@ -127,12 +129,12 @@ public class ChiefOfStaff {
     Map<String, Object> context(UUID owner, LocalDate today, List<Map<String, Object>> notes) {
         var context = db.readInTenant(owner, sql -> Map.of(
                 "tasks", sql.queryForList("""
-                        select title, status, due_on, estimated_minutes from app.workspace_tasks where owner_id = ?
-                        order by (status = 'done'), due_on nulls last, created_at desc limit 60
+                        select id, title, left(description,500) description, status, due_on, estimated_minutes from app.workspace_tasks where owner_id = ?
+                        order by (status = 'done'), due_on nulls last, created_at desc,id limit 60
                         """, owner),
                 "calendar", sql.queryForList("""
                         select title, starts_at, ends_at, all_day from app.workspace_events
-                        where owner_id = ? and ends_at > ? and starts_at < ? order by starts_at limit 40
+                        where owner_id = ? and ends_at > ? and starts_at < ? order by starts_at,id limit 40
                         """, owner, today.atStartOfDay(), today.plusDays(14).atStartOfDay())));
         var input = new HashMap<String, Object>(context);
         input.put("today", today);
@@ -143,11 +145,53 @@ public class ChiefOfStaff {
         return input;
     }
 
+    void addPlanningMemory(Map<String, Object> context, UUID owner, LocalDate today, String zone) {
+        var localZone = java.time.ZoneId.of(zone == null ? "UTC" : zone);
+        var history = db.readInTenant(owner, sql -> sql.query("""
+                select created_at, question from app.chief_of_staff_turns
+                where owner_id=? order by created_at desc, id desc limit 200
+                """, (rs, row) -> new PlanningMemory.Statement(
+                rs.getTimestamp("created_at").toInstant().atZone(localZone).toLocalDate(),
+                rs.getString("question")), owner));
+        context.put("goalPeriods",GoalPeriods.read(db,owner,today));
+        if (today.plusDays(1).getMonth()!=today.getMonth())
+            context.put("nextMonthGoals",GoalPeriods.read(db,owner,today.plusDays(1)));
+        context.put("weeklyGoals", WeeklyGoals.read(db,owner,today));
+        if (today.getDayOfWeek()==java.time.DayOfWeek.SUNDAY)
+            context.put("nextWeekGoals",WeeklyGoals.read(db,owner,today.plusDays(1)));
+        var report = PlanningReview.load(db, owner, today);
+        context.put("dailyReviews", report.daily().stream().filter(row -> row.get("result")!=null).limit(7)
+                .map(row -> Map.of("day",row.get("day"),"observation",row.get("result"))).toList());
+        context.put("todayEnergy", report.energy());
+        context.put("planningRules", report.rules().stream().limit(30).map(row -> row.get("value")).toList());
+        context.put("executionPatterns", report.patterns().stream().map(row ->
+                Map.of("label", row.get("label"), "samples", row.get("n"), "summary", row.get("summary"))).toList());
+        context.put("decisionExamples",history.stream().filter(t -> t.text().startsWith("【复盘追问 ")
+                && t.text().contains("\n我的回答：") && !t.date().isBefore(today.minusDays(29)))
+                .limit(5).map(t -> new PlanningMemory.Statement(t.date(),t.text().substring(0,Math.min(600,t.text().length())))).toList());
+        context.putAll(PlanningMemory.recall(history.stream().filter(t -> !t.text().startsWith("【复盘追问 ")).toList(), today));
+    }
+
+    public DailyBrief.Brief brief(UUID owner, String zone, boolean analyze) {
+        var now=java.time.LocalDateTime.now(java.time.ZoneId.of(zone)).withSecond(0).withNano(0);
+        var input=context(owner,now.toLocalDate(),authorizedNotes(owner));
+        addPlanningMemory(input,owner,now.toLocalDate(),zone);
+        return briefs.read(owner,now,input,analyze);
+    }
+
+    void addBrief(Map<String,Object> input, UUID owner, java.time.LocalDateTime now) {
+        var brief=briefs.read(owner,now.withSecond(0).withNano(0),input,false);
+        input.put("dailyBrief", new DailyBrief.Brief(brief.summary(),brief.alerts(),brief.items().stream()
+                .sorted(java.util.Comparator.comparing(DailyBrief.Item::manual).reversed()).limit(60).toList(),brief.analyzed(),false));
+    }
+
     static String contextSummary(Map<String, Object> context) {
-        return "笔记 %d 篇 · 已确认画像 %d 条 · 任务 %d 项 · 日程 %d 项 · 近期对话 %d 轮".formatted(
+        return "笔记 %d 篇 · 已确认画像 %d 条 · 任务 %d 项 · 日程 %d 项 · 近期对话 %d 轮 · 规划偏好线索 %d 条 · 近期状态线索 %d 条 · 手动偏好 %d 条 · 执行观察 %d 条".formatted(
                 ((List<?>) context.get("notes")).size(), ((List<?>) context.get("confirmedProfile")).size(),
                 ((List<?>) context.get("tasks")).size(), ((List<?>) context.get("calendar")).size(),
-                ((List<?>) context.get("recentConversation")).size());
+                ((List<?>) context.get("recentConversation")).size(),
+                ((List<?>) context.get("preferences")).size(), ((List<?>) context.get("temporary")).size(),
+                ((List<?>) context.get("planningRules")).size(), ((List<?>) context.get("executionPatterns")).size());
     }
 
     public void resolve(UUID owner, UUID id, boolean accept) {

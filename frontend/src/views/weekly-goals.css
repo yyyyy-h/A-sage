@@ -1,0 +1,33 @@
+.week-goals { margin: 0 0 18px; padding: 14px 18px; border: 1px solid var(--border); border-radius: 15px; }
+.week-goals header,.week-goals h2,.week-presets,.week-editor footer,.week-links label,.week-editor .week-done {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+}
+.week-goals h2 { font-size: 16px; margin: 0 10px 0 0; }
+.week-goals h2 svg { color: light-dark(#4669b0,#b3cafe); }
+.week-goals header button:last-child,.week-editor footer button:last-child,.week-links small { margin-left: auto; }
+.week-goals .ghost { padding: 6px 9px; font-size: 13px; }
+.week-goals small { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.week-goals > small { display: block; margin-top: 6px; }
+.week-cards { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(min(100%,255px),1fr); overflow-x: auto; gap: 10px; margin-top: 12px; padding-bottom: 3px; }
+.week-cards button {
+  --tone: light-dark(#506bb3,#9bb9ff); display: flex; flex-direction: column; align-items: stretch; text-align: left;
+  color: inherit; background: color-mix(in srgb,var(--tone) 7%,var(--surface)); border-radius: 12px; padding: 12px 16px;
+  border: 1px solid transparent; transition: border-color .2s; font-size: 14px; overflow-wrap: anywhere;
+}
+.week-cards button:hover { border-color: var(--tone); }
+.week-cards button:nth-child(3n+2) { --tone: light-dark(#8658a4,#dab1f1); }
+.week-cards button:nth-child(3n),.week-cards button[data-done=true] { --tone: light-dark(#197b68,#99d8cc); }
+.week-cards svg { color: var(--tone); vertical-align: middle; }
+.week-cards progress { width: 100%; height: 6px; accent-color: var(--tone); }
+.week-cards [data-over=true] { color: light-dark(#a5432c,#ffbca0); }
+dialog.week-editor { width: min(460px,94vw); max-height: 88dvh; border-radius: 18px; padding: 22px; background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: 0 22px 70px #0a244a26; }
+.week-editor::backdrop { background: #101c333b; }
+.week-editor label { display: grid; gap: 7px; font-size: 14px; margin: 14px 0 7px; }
+.week-editor input:not([type=checkbox]) { min-width: 0; padding: 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; color: inherit; }
+.week-links { max-height: 22dvh; overflow: auto; }
+.week-links label { display: flex; padding: 8px; margin: 0; cursor: pointer; overflow-wrap: anywhere; }
+.week-links label:hover { background: var(--surface-2); }
+.week-presets { margin: 8px 0; }
+.week-presets button[aria-pressed=true] { background: var(--text); color: var(--surface); }
+.week-editor footer { margin-top: 18px; }
+@media(prefers-reduced-motion:no-preference) { .week-editor[open],.week-cards { animation: ui-reveal .22s ease-out; } }

@@ -153,9 +153,27 @@ public class ChiefOfStaffChat {
         context.put("recentConversation", recent.reversed().stream().map(turn -> new Turn(turn.id(),
                 turn.question(), turn.answer().substring(0, Math.min(2400, turn.answer().length())),
                 turn.suggestionTitle(), turn.createdAt(), List.of(), turn.proposal())).toList());
-        progress.begin("汇总本轮资料", ChiefOfStaff.contextSummary(context));
-        context.put("question", question);
         var now = plans.localNow(zone).withSecond(0).withNano(0);
+        chief.addPlanningMemory(context, owner, now.toLocalDate(), zone);
+        chief.addBrief(context, owner, now);
+        progress.begin("汇总本轮资料", ChiefOfStaff.contextSummary(context));
+        UUID reviewId = question.startsWith("【复盘回应 ") && question.indexOf("】")==42
+                ? UUID.fromString(question.substring(6,42)) : null;
+        String display = question;
+        if (reviewId!=null) {
+            var rows=db.readInTenant(owner, sql -> sql.queryForList("""
+                select day,question,reflection,result from app.daily_reviews
+                where owner_id=? and question_id=? and not dismissed
+                """,owner,reviewId));
+            if (rows.isEmpty()) throw new ApiException(409,"OLD_REVIEW","复盘已更新，请刷新后再回复。");
+            var row=rows.getFirst();
+            context.put("reviewDiscussion",row);
+            display="【复盘追问 "+row.get("day")+"】"+row.get("question")+"\n我的回答："+question.substring(43);
+            if (display.length()>4000) throw new ApiException(400,"LONG_REPLY","请缩短回复。");
+        }
+        String recorded=display;
+        context.put("question", recorded);
+
         context.put("localNow", now);
         // Capture the exact versions seen by the model, before the streaming call.
         var snapshots = new java.util.LinkedHashMap<LocalDate, ChiefDayPlans.DayView>();
@@ -200,7 +218,12 @@ public class ChiefOfStaffChat {
         if (output.answer().isBlank() && proposal != null) output.notice("请核对这版安排。");
         if (output.answer().isBlank()) throw new ApiException(502, "CHIEF_CHAT_EMPTY", "幕僚长没有返回内容，请重试。");
         Proposal saved = proposal;
-        return db.inTenant(owner, sql -> insertTurn(sql, owner, id, question, output.answer(), suggestion, progress, saved));
+        return db.inTenant(owner, sql -> {
+            if (reviewId!=null && sql.update("""
+                    update app.daily_reviews set question_id=null,question=null where owner_id=? and question_id=?
+                    """,owner,reviewId)!=1) throw new ApiException(409,"OLD_REVIEW","复盘已更新，请重新查看。");
+            return insertTurn(sql, owner, id, recorded, output.answer(), suggestion, progress, saved);
+        });
     }
 
     public record Proposal(LocalDate day, ChiefDayPlans.Contents contents, UUID revision, SchedulePatch patch) {}

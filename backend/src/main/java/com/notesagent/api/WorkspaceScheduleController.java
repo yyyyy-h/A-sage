@@ -28,7 +28,8 @@ public class WorkspaceScheduleController {
     private static final RowMapper<Event> EVENT = (row, index) -> new Event(
             row.getObject("id", UUID.class), row.getObject("task_id", UUID.class),
             row.getString("title"), row.getString("description"), row.getObject("starts_at", LocalDateTime.class),
-            row.getObject("ends_at", LocalDateTime.class), row.getBoolean("all_day"));
+            row.getObject("ends_at", LocalDateTime.class), row.getBoolean("all_day"), row.getString("outcome"),
+            row.getObject("actual_minutes", Integer.class), row.getObject("feedback_version", UUID.class));
 
     public record Task(UUID id, String title, String description, String status, LocalDate dueOn,
                        Integer estimatedMinutes, boolean scheduled) {}
@@ -37,7 +38,8 @@ public class WorkspaceScheduleController {
                             @Positive Integer estimatedMinutes) {}
     public record StatusInput(@NotNull @Pattern(regexp = STATUS) String status) {}
     public record Event(UUID id, UUID taskId, String title, String description,
-                        LocalDateTime startsAt, LocalDateTime endsAt, boolean allDay) {}
+                        LocalDateTime startsAt, LocalDateTime endsAt, boolean allDay, String outcome,
+                        Integer actualMinutes, UUID feedbackVersion) {}
     public record EventInput(UUID taskId, @NotBlank @Size(max = 200) String title,
                              @Size(max = 2000) String description, @NotNull LocalDateTime startsAt,
                              @NotNull LocalDateTime endsAt, boolean allDay) {}

@@ -1,3 +1,6 @@
+import WeeklyGoals from './WeeklyGoals';
+import DailyBrief from './DailyBrief';
+import PlanningReview, { type ReviewHandle } from './PlanningReview';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { ArrowUpRight, ChevronDown, Columns3, MessageCircle, Plus, Sparkles, X } from 'lucide-react';
 import {
@@ -17,6 +20,9 @@ export default function ChiefOfStaffView({ onOpenBoard, onOpenNote }: {
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   const days = [{ day: localDayKey(now), label: '今日' }, { day: localDayKey(tomorrow), label: '明日' }];
   const [hourRanges, setHourRanges] = useState<Record<string, DaySummary>>({});
+  const [briefVersion, setBriefVersion] = useState(0);
+  const refreshBrief = () => setBriefVersion(n => n + 1);
+  const reviewRef = useRef<ReviewHandle>(null);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const [showAll, setShowAll] = useState(false);
   const reportRange = useCallback((day: string, range: DaySummary) => {
@@ -79,6 +85,7 @@ export default function ChiefOfStaffView({ onOpenBoard, onOpenNote }: {
     await (accept ? acceptTaskSuggestion(item.id) : dismissTaskSuggestion(item.id));
     setItems((current) => current.filter(({ id }) => id !== item.id));
     if (accept) {
+      refreshBrief();
       setNotice('已加入待办。');
     }
   }
@@ -91,6 +98,7 @@ export default function ChiefOfStaffView({ onOpenBoard, onOpenNote }: {
           <p>结合获准使用的笔记、已确认的画像、日程和待办，判断近期值得处理的事情。</p>
         </div>
         <div className="chief-actions">
+          <PlanningReview onChanged={refreshBrief} reviewRef={reviewRef} />
           <button type="button" className="ghost" onClick={onOpenBoard}>
             <Columns3 size={15} aria-hidden="true" />任务看板
           </button>
@@ -100,6 +108,8 @@ export default function ChiefOfStaffView({ onOpenBoard, onOpenNote }: {
         </div>
       </header>
 
+      <DailyBrief version={briefVersion} />
+      <WeeklyGoals version={briefVersion} onChanged={refreshBrief} />
       <section className="chief-plans" aria-labelledby="chief-plans-title">
         <header className="chief-plans-header">
           <div className="chief-plans-caption">
@@ -144,7 +154,7 @@ export default function ChiefOfStaffView({ onOpenBoard, onOpenNote }: {
             </span>)}
           </div>
           {days.map((target) => <ChiefPlanPane key={target.day} target={target} shown={currentDay === target.day}
-            range={range} onRange={reportRange} reloadVersion={planVersions[target.day] ?? 0} onDiscuss={(plan) => {
+            onChanged={refreshBrief} range={range} onRange={reportRange} reloadVersion={planVersions[target.day] ?? 0} onDiscuss={(plan) => {
               setDiscussion(null);
               setPlanDiscussion(plan);
             }} />)}
@@ -197,9 +207,10 @@ export default function ChiefOfStaffView({ onOpenBoard, onOpenNote }: {
         {items.length > 3 && <button type="button" className="ghost chief-review-more" aria-expanded={showAll}
           onClick={() => setShowAll((current) => !current)}>{showAll ? '收起其余建议' : `展开其余 ${items.length - 3} 条建议`}</button>}
       </section>
-      <ChiefChat discussion={discussion} planDiscussion={planDiscussion}
+      <ChiefChat onReview={(text, done) => reviewRef.current?.preview(text, done)} discussion={discussion} planDiscussion={planDiscussion}
         onClearDiscussion={() => { setDiscussion(null); setPlanDiscussion(null); }}
         onPlanUpdated={(day) => {
+          refreshBrief();
           setSelectedDay(day);
           setPlanVersions((versions) => ({ ...versions, [day]: (versions[day] ?? 0) + 1 }));
         }} />

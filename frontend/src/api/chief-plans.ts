@@ -6,7 +6,7 @@ export type PlanBlock = {
 export type PlanContents = { blocks: PlanBlock[]; deferred: { title: string; reason: string }[] };
 export type DayPlan = {
   draft: { revision: string; applied: boolean; contents: PlanContents } | null;
-  calendar: { id: string; title: string; startsAt: string; endsAt: string; allDay: boolean; replaceable?: boolean }[];
+  calendar: { id: string; title: string; startsAt: string; endsAt: string; allDay: boolean; replaceable?: boolean; feedbackVersion?: string; outcome?: import("./schedule").Outcome | null; actualMinutes?: number | null }[];
 };
 
 export const localDayKey = (date: Date) =>

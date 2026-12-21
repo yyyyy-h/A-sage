@@ -1,0 +1,49 @@
+dialog.planning-review {
+  position: fixed; inset: 0 0 0 auto; margin: 0; width: min(460px, 100vw); box-sizing: border-box;
+  max-width: 100vw; height: 100dvh; max-height: 100dvh; padding: 0 24px 20px;
+  background: var(--surface); color: var(--text); border: 0; border-inline-start: 1px solid var(--border);
+  box-shadow: -12px 0 48px #13274312; text-align: left; font-size: 14px; overflow-wrap: anywhere;
+}
+.planning-review::backdrop { background: #10244535; }
+.planning-review header, .planning-review footer, .planning-review form {
+  display: flex; align-items: center; gap: 8px; justify-content: space-between;
+}
+.planning-review header, .planning-review footer {
+  position: sticky; background: var(--surface); padding: 18px 0; z-index: 1;
+}
+.planning-review header { top: 0; font-size: 18px; }
+.planning-review footer { bottom: 0; justify-content: flex-end; }
+.planning-review h3 { margin: 24px 0 10px; font-size: 15px; }
+.planning-review :is(p, small, label, summary) { color: var(--muted); font-size: 13px; line-height: 1.65; margin: 8px 0; }
+.planning-review article { margin: 12px 0; padding: 14px; background: var(--surface-2); border-radius: 14px; }
+.planning-review article strong { display: block; margin: 3px 0; }
+.planning-review input { border: 1px solid var(--border); border-radius: 9px; padding: 8px; background: var(--surface); color: inherit; min-width: 0; }
+.planning-review form input { flex: 1; }
+.planning-review input[type=number] { width: 78px; }
+.review-options { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.review-options button {
+  --tone: light-dark(#405db1,#adc1ff);
+  background: var(--surface); color: var(--muted); padding: 6px 10px; border: 1px solid var(--border);
+  border-radius: 9px; font-size: 13px; transition: background .16s, color .16s;
+}
+.review-options [data-mark=done] { --tone: light-dark(#197359,#84dbc2); }
+.review-options [data-mark=missed] { --tone: light-dark(#a74e53,#ffadb5); }
+.review-options [data-mark=postponed] { --tone: light-dark(#8a5b15,#ffcd83); }
+.review-options button:is(:hover,[aria-pressed=true]) {
+  color: var(--tone); border-color: color-mix(in srgb,var(--tone) 40%,transparent);
+  background: color-mix(in srgb,var(--tone) 12%,var(--surface));
+}
+@media (prefers-reduced-motion:no-preference) {
+  .planning-review[open] { animation: review-in .24s ease-out; }
+  @keyframes review-in { from { transform: translateX(40px); opacity: 0; } }
+}
+.planning-review article.daily-observation {
+  background: color-mix(in srgb, var(--surface) 93%, #648ace);
+  border-inline-start: 3px solid #7392c6;
+}
+.daily-observation > details > summary { color: var(--text); font-weight: 600; cursor: pointer; }
+.review-note { display:grid; gap:8px; padding-top:12px; }
+.review-note textarea { resize:vertical; min-height:94px; padding:12px; border:1px solid var(--border); background:var(--surface-2); color:var(--text); border-radius:12px; font:inherit; line-height:1.65; }
+.review-ask { border-inline-start:3px solid #7193c8; padding:4px 14px; margin:14px 0; }
+.review-ask small { color:var(--muted); }
+.review-ask button { margin-right:8px; }

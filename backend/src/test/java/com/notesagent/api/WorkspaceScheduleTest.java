@@ -33,6 +33,8 @@ class WorkspaceScheduleTest {
     private static final String TASKS = "/api/workspace/tasks";
     private static final String EVENTS = "/api/workspace/events";
 
+    @Autowired com.notesagent.chat.DailyReviewWorker worker;
+    @Autowired com.notesagent.tenant.TenantAwareJdbc db;
     @Autowired MockMvc mvc;
     @Autowired UserRepository users;
     @Autowired PasswordHasher hasher;
@@ -44,6 +46,260 @@ class WorkspaceScheduleTest {
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
         PostgresTestContainer.registerProperties(registry);
+    }
+
+    @Test
+    void stagesPreserveMonthlyAndWeeklyGoalsAcrossYearBoundary() throws Exception {
+        String mine=auth(), other=auth(), url="/api/workspace/goal-periods", jan="?day=2027-01-01";
+        String weekly="/api/workspace/weekly-goals"+jan;
+        var week=mvc.perform(post(weekly).header("Authorization",mine).contentType(APPLICATION_JSON).content("""
+                {"title":"Read","taskIds":[],"completed":true}
+                """)).andExpect(status().isOk()).andReturn();
+        var weekId=json.readTree(week.getResponse().getContentAsString()).at("/goals/0/id").asText();
+        String phase="""
+                {"title":"Learn","kind":"stage","starts":"2026-12-01","ends":"2027-02-01","actions":[]}
+                """;
+        var stage=mvc.perform(post(url).header("Authorization",mine).contentType(APPLICATION_JSON).content(phase))
+                .andExpect(status().isOk()).andReturn();
+        var id=json.readTree(stage.getResponse().getContentAsString()).at("/goals/0/id").asText();
+        String month="""
+                {"title":"Finish","kind":"month","starts":"2027-01-01","ends":"2027-01-01","parent":"%s",
+                "completed":true,"actions":["%s"]}
+                """.formatted(id,weekId);
+        mvc.perform(post(url).header("Authorization",other).contentType(APPLICATION_JSON).content(month)).andExpect(status().isConflict());
+        var saved=mvc.perform(post(url).header("Authorization",mine).contentType(APPLICATION_JSON).content(month))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.goals[0].achieved").value(1))
+                .andExpect(jsonPath("$.goals[0].completed").value(false))
+                .andExpect(jsonPath("$.goals[1].achieved").value(1)).andReturn();
+        var monthId=json.readTree(saved.getResponse().getContentAsString()).at("/goals/1/id").asText();
+        mvc.perform(post(url).header("Authorization",mine).contentType(APPLICATION_JSON)
+                .content(month.replace("2027-01-01","2026-12-01"))).andExpect(status().isConflict());
+        mvc.perform(put(url+"/"+id).header("Authorization",mine).contentType(APPLICATION_JSON)
+                .content(phase.replace("2027-02-01","2026-12-01"))).andExpect(status().isConflict());
+        mvc.perform(delete(url+"/"+id+jan).header("Authorization",mine)).andExpect(jsonPath("$.goals.length()").value(1))
+                .andExpect(jsonPath("$.goals[0].parent").doesNotExist());
+        mvc.perform(delete(url+"/"+monthId+jan).header("Authorization",mine)).andExpect(jsonPath("$.goals").isEmpty())
+                .andExpect(jsonPath("$.actions[0].id").value(weekId)).andExpect(jsonPath("$.actions[0].parent").doesNotExist());
+    }
+
+    @Test
+    void goalsTrackActualTimeIndependentlyAndProtectTaskLinks() throws Exception {
+        String mine=auth(), other=auth(), base="/api/workspace/weekly-goals";
+        var today=java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        var start=today.with(java.time.DayOfWeek.MONDAY);
+        String query="?day="+today;
+        mvc.perform(post(TASKS).header("Authorization",mine).contentType(APPLICATION_JSON)
+                .content("{\"title\":\"Read\"}")).andExpect(status().isNoContent());
+        var board=mvc.perform(get(TASKS).header("Authorization",mine)).andReturn();
+        String task=json.readTree(board.getResponse().getContentAsString()).at("/0/id").asText();
+        String body="""
+                {"title":"Finish book","budget":60,"taskIds":["%s"]}
+                """.formatted(task);
+        mvc.perform(post(base+query).header("Authorization",other).contentType(APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict());
+        mvc.perform(get(base+query).header("Authorization",other)).andExpect(jsonPath("$.goals").isEmpty());
+        var result=mvc.perform(post(base+query).header("Authorization",mine).contentType(APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.start").value(start.toString())).andReturn();
+        String id=json.readTree(result.getResponse().getContentAsString()).at("/goals/0/id").asText();
+        mvc.perform(post(base+query).header("Authorization",mine).contentType(APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict());
+        mvc.perform(get("/api/workspace/brief?zone=UTC").header("Authorization",mine))
+                .andExpect(jsonPath("$.items[0].level").value("advance"));
+        mvc.perform(post(EVENTS).header("Authorization",mine).contentType(APPLICATION_JSON).content("""
+                {"title":"Read","taskId":"%s","startsAt":"%sT09:00","endsAt":"%sT09:30"}
+                """.formatted(task,start,start))).andExpect(status().isNoContent());
+        mvc.perform(get(base+query).header("Authorization",mine)).andExpect(jsonPath("$.goals[0].scheduledMinutes").value(30))
+                .andExpect(jsonPath("$.goals[0].actualMinutes").value(0));
+        var events=mvc.perform(get(EVENTS+"?from="+start+"&to="+start.plusDays(1)).header("Authorization",mine)).andReturn();
+        var e=json.readTree(events.getResponse().getContentAsString()).get(0);
+        mvc.perform(put("/api/workspace/planning-review").header("Authorization",mine).contentType(APPLICATION_JSON).content("""
+                {"marks":[{"id":"%s","version":"%s","outcome":"done","actualMinutes":65}]}
+                """.formatted(e.get("id").asText(),e.get("feedbackVersion").asText()))).andExpect(status().isNoContent());
+        mvc.perform(get(base+query).header("Authorization",mine)).andExpect(jsonPath("$.goals[0].actualMinutes").value(65))
+                .andExpect(jsonPath("$.goals[0].scheduledMinutes").value(0)).andExpect(jsonPath("$.goals[0].completed").value(false));
+        mvc.perform(get(base+"?day="+start.plusWeeks(1)).header("Authorization",mine)).andExpect(jsonPath("$.goals").isEmpty());
+        mvc.perform(put(base+"/"+id+query).header("Authorization",mine).contentType(APPLICATION_JSON)
+                .content(body.replace(":60,",":90,"))).andExpect(jsonPath("$.goals[0].budget").value(90));
+        mvc.perform(delete(base+"/"+id+query).header("Authorization",other)).andExpect(status().isNotFound());
+        mvc.perform(delete(base+"/"+id+query).header("Authorization",mine)).andExpect(jsonPath("$.goals").isEmpty());
+        mvc.perform(get(TASKS).header("Authorization",mine)).andExpect(jsonPath("$[0].id").value(task));
+    }
+
+    @Test
+    void briefCountsOverlapsOnceAndCreditsLinkedReservations() throws Exception {
+        String mine=auth(), url="/api/workspace/brief?zone=UTC";
+        var day=java.time.LocalDate.now(java.time.ZoneOffset.UTC).plusDays(1);
+        mvc.perform(post(TASKS).header("Authorization",mine).contentType(APPLICATION_JSON).content("""
+                {"title":"Study","dueOn":"%s","estimatedMinutes":820}
+                """.formatted(day))).andExpect(status().isNoContent());
+        var board=mvc.perform(get(TASKS).header("Authorization",mine)).andReturn();
+        String id=json.readTree(board.getResponse().getContentAsString()).at("/0/id").asText();
+        for (String event : java.util.List.of("""
+                {"title":"Today","startsAt":"%sT08:00","endsAt":"%sT22:00"}
+                """.formatted(day.minusDays(1),day.minusDays(1)), """
+                {"title":"Study","taskId":"%s","startsAt":"%sT08:00","endsAt":"%sT10:00"}
+                """.formatted(id,day,day), """
+                {"title":"Overlap","startsAt":"%sT09:00","endsAt":"%sT10:00"}
+                """.formatted(day,day))) {
+            mvc.perform(post(EVENTS).header("Authorization",mine).contentType(APPLICATION_JSON).content(event))
+                    .andExpect(status().isNoContent());
+        }
+        mvc.perform(get(url).header("Authorization",mine)).andExpect(jsonPath("$.alerts").isEmpty());
+        mvc.perform(post(EVENTS).header("Authorization",mine).contentType(APPLICATION_JSON).content("""
+                {"title":"Lecture","startsAt":"%sT12:00","endsAt":"%sT13:00"}
+                """.formatted(day,day))).andExpect(status().isNoContent());
+        mvc.perform(get(url).header("Authorization",mine)).andExpect(jsonPath("$.alerts[0]").value(
+                org.hamcrest.Matchers.containsString("700 分钟，日历空档约 660 分钟")));
+    }
+
+    @Test
+    void briefRanksOpenTasksAndKeepsCorrectionsPrivate() throws Exception {
+        var day=java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        String mine=auth(), other=auth(), path="/api/workspace/brief", url=path+"?zone=UTC";
+        for (String input:java.util.List.of("""
+                {"title":"Later"}
+                ""","""
+                {"title":"Urgent","dueOn":"%s","estimatedMinutes":1440}
+                """.formatted(day),"""
+                {"title":"Done","status":"done"}
+                """)) {
+            mvc.perform(post(TASKS).header("Authorization",mine).contentType(APPLICATION_JSON).content(input))
+                    .andExpect(status().isNoContent());
+        }
+        var result=mvc.perform(get(url).header("Authorization",mine)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[0].title").value("Urgent"))
+                .andExpect(jsonPath("$.items[0].level").value("focus"))
+                .andExpect(jsonPath("$.alerts").isNotEmpty()).andReturn();
+        var id=json.readTree(result.getResponse().getContentAsString()).at("/items/1/id").asText();
+        when(model.complete(anyString(),anyString())).thenReturn(new LlmClient.Completion("""
+                {"summary":"Plan","choices":[{"id":"%s","level":"wait","reason":"Waiting"}]}
+                """.formatted(id),0,0,"fake"));
+        mvc.perform(post(url).header("Authorization",mine)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[1].level").value("wait"));
+        mvc.perform(get(url).header("Authorization",mine)).andExpect(jsonPath("$.analyzed").value(true));
+        mvc.perform(post(url+"&automatic=true").header("Authorization",mine)).andExpect(jsonPath("$.analyzed").value(true));
+        verify(model).complete(contains("决策简报"),anyString());
+        String edit=path+"/"+id+"?zone=UTC&day="+day+"&level=";
+        mvc.perform(put(edit+"advance").header("Authorization",other)).andExpect(status().isNotFound());
+        mvc.perform(put(edit+"advance").header("Authorization",mine)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[1].manual").value(true)).andExpect(jsonPath("$.items[1].level").value("advance"));
+        mvc.perform(put(edit+"auto").header("Authorization",mine)).andExpect(jsonPath("$.items[1].manual").value(false)).andExpect(jsonPath("$.items[1].level").value("wait"));
+        mvc.perform(get(url).header("Authorization",other)).andExpect(jsonPath("$.items").isEmpty());
+    }
+
+    @Test
+    void reflectionCanStandAloneAndSupportsQuestions() throws Exception {
+        var owner=UUID.randomUUID();
+        String mine=auth(owner),other=auth(),root="/api/workspace/planning-review";
+        var day=java.time.LocalDate.now().minusDays(1);
+        String url=root+"?day="+day;
+        mvc.perform(put(root).header("Authorization",mine).contentType(APPLICATION_JSON).content("""
+                {"day":"%s","marks":[],"reflection":"Moved study to evening and finished"}
+                """.formatted(day))).andExpect(status().isNoContent());
+        when(model.complete(anyString(),contains("Moved study"))).thenReturn(new LlmClient.Completion("""
+                {"summary":"Finished later","question":"What changed?"}
+                """,0,0,"fake"));
+        db.inTenant(owner,sql -> sql.update("update app.daily_reviews set due=now() where owner_id=?",owner));
+        worker.poll();
+        var response=mvc.perform(get(url).header("Authorization",mine)).andExpect(jsonPath("$.daily[0].question").value("What changed?"))
+                .andExpect(jsonPath("$.daily[0].result").value("Finished later")).andReturn();
+        var path=root+"/questions/"+json.readTree(response.getResponse().getContentAsString()).at("/daily/0/questionId").asText();
+        mvc.perform(delete(path).header("Authorization",other)).andExpect(status().isNoContent());
+        mvc.perform(get(url).header("Authorization",mine)).andExpect(jsonPath("$.daily[0].question").exists());
+        doAnswer(call -> {
+            java.util.function.Consumer<String> emit=call.getArgument(2);
+            emit.accept("Understood");
+            return null;
+        }).when(model).streamComplete(anyString(),contains("reviewDiscussion"),any());
+        var req=mvc.perform(post("/api/workspace/chief-chat").header("Authorization",mine).contentType(APPLICATION_JSON)
+                .content(chiefMessage(UUID.randomUUID().toString(),"【复盘回应 "+path.substring(path.lastIndexOf('/')+1)+"】I had a meeting")))
+                .andReturn();
+        mvc.perform(asyncDispatch(req)).andExpect(content().string(org.hamcrest.Matchers.containsString("Understood")));
+        mvc.perform(get(url).header("Authorization",mine)).andExpect(jsonPath("$.daily[0].question").doesNotExist());
+    }
+
+    @Test
+    void dailyReviewUsesOnlyMarkedRowsAndInvalidatesCorrections() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String mine = auth(owner), other = auth();
+        var day = java.time.LocalDate.now().minusDays(1);
+        String review = "/api/workspace/planning-review", summary = review+"?day="+day;
+        for (String title : java.util.List.of("Reading","Private")) {
+            mvc.perform(post(EVENTS).header("Authorization",mine).contentType(APPLICATION_JSON).content("""
+                {"title":"%s","startsAt":"%sT09:00","endsAt":"%sT10:00"}
+                """.formatted(title,day,day))).andExpect(status().isNoContent());
+        }
+        String range = EVENTS+"?from="+day+"&to="+day.plusDays(1);
+        when(model.complete(anyString(),anyString())).thenReturn(new LlmClient.Completion("阅读已完成。",0,0,"test"));
+        for (String outcome : java.util.List.of("done","missed")) {
+            var rows = json.readTree(mvc.perform(get(range).header("Authorization",mine)).andReturn().getResponse().getContentAsString());
+            var e = rows.get(0).get("title").asText().equals("Reading") ? rows.get(0) : rows.get(1);
+            mvc.perform(put(review).header("Authorization",mine).contentType(APPLICATION_JSON).content("""
+                {"zone":"Asia/Shanghai","marks":[{"id":"%s","version":"%s","outcome":"%s"}]}
+                """.formatted(e.get("id").asText(),e.get("feedbackVersion").asText(),outcome))).andExpect(status().isNoContent());
+            mvc.perform(get(summary).header("Authorization",mine)).andExpect(jsonPath("$.daily[0].status").value("pending"))
+                    .andExpect(jsonPath("$.daily[0].result").doesNotExist());
+            if (outcome.equals("missed")) break;
+            db.inTenant(owner,sql -> sql.update("update app.daily_reviews set due=now() where owner_id=?",owner));
+            worker.poll();
+            worker.poll();
+            verify(model).complete(contains("复盘一天"),contains("Reading"));
+            verify(model,org.mockito.Mockito.never()).complete(anyString(),contains("Private"));
+            mvc.perform(get(summary).header("Authorization",mine)).andExpect(jsonPath("$.daily[0].result").value("阅读已完成。"));
+            mvc.perform(get(summary).header("Authorization",other)).andExpect(jsonPath("$.daily").isEmpty());
+        }
+        String daily = review+"/daily/"+day;
+        mvc.perform(post(daily).header("Authorization",other)).andExpect(status().isConflict());
+        when(model.complete(anyString(),anyString())).thenThrow(new IllegalStateException("offline"))
+                .thenReturn(new LlmClient.Completion("已修正。",0,0,"test"));
+        mvc.perform(post(daily).header("Authorization",mine)).andExpect(status().isAccepted());
+        org.awaitility.Awaitility.await().untilAsserted(() -> mvc.perform(get(summary).header("Authorization",mine))
+                .andExpect(jsonPath("$.daily[0].status").value("retry")));
+        mvc.perform(post(daily).header("Authorization",mine)).andExpect(status().isAccepted());
+        mvc.perform(post(daily).header("Authorization",mine)).andExpect(status().isConflict());
+        org.awaitility.Awaitility.await().untilAsserted(() -> mvc.perform(get(summary).header("Authorization",mine))
+                .andExpect(jsonPath("$.daily[0].result").value("已修正。")));
+        mvc.perform(delete(review+"/daily/"+day).header("Authorization",mine)).andExpect(status().isNoContent());
+        mvc.perform(get(summary).header("Authorization",mine)).andExpect(jsonPath("$.daily").isEmpty());
+    }
+
+    @Test
+    void feedbackIsPrivateVersionedAndCorrectable() throws Exception {
+        String mine = auth(), other = auth(), review = "/api/workspace/planning-review";
+        for (int day = 11; day <= 13; day++) {
+            mvc.perform(post(EVENTS).header("Authorization", mine).contentType(APPLICATION_JSON).content("""
+                {"title":"Lab","startsAt":"2026-12-%dT09:00","endsAt":"2026-12-%dT10:00"}
+                """.formatted(day,day))).andExpect(status().isNoContent());
+        }
+        String range = EVENTS+"?from=2026-12-11&to=2026-12-14";
+        var events = json.readTree(mvc.perform(get(range).header("Authorization", mine)).andReturn().getResponse().getContentAsString());
+        var batch = json.createObjectNode();
+        var marks = batch.putArray("marks");
+        for (var e : events) {
+            marks.addObject().put("id",e.get("id").asText()).put("version",e.get("feedbackVersion").asText())
+                    .put("outcome","done").put("actualMinutes",90);
+        }
+        for (String key : java.util.List.of(other,mine,mine)) {
+            var result = mvc.perform(put(review).header("Authorization",key).contentType(APPLICATION_JSON).content(batch.toString()));
+            result.andExpect(status().is(key.equals(other) || marks.size()==1 ? 409 : 204));
+            if (key.equals(mine)) while (marks.size()>1) marks.remove(1);
+        }
+        String summary = review+"?day=2026-12-13";
+        mvc.perform(get(summary).header("Authorization",mine)).andExpect(jsonPath("$.patterns.length()").value(2));
+        mvc.perform(get(summary).header("Authorization",other)).andExpect(jsonPath("$.patterns").isEmpty());
+        mvc.perform(put(review+"/setting").header("Authorization",mine).contentType(APPLICATION_JSON)
+                .content("""
+                    {"key":"energy:2026-12-13","value":"疲惫"}
+                    """)).andExpect(status().isNoContent());
+        mvc.perform(get(summary).header("Authorization",mine)).andExpect(jsonPath("$.energy").value("疲惫"));
+        mvc.perform(get(summary).header("Authorization",other)).andExpect(jsonPath("$.energy").value(""));
+        var latest = json.readTree(mvc.perform(get(range).header("Authorization",mine)).andReturn().getResponse().getContentAsString());
+        marks.removeAll();
+        marks.addObject().put("id",latest.get(0).get("id").asText()).put("version",latest.get(0).get("feedbackVersion").asText());
+        mvc.perform(put(review).header("Authorization",mine).contentType(APPLICATION_JSON).content(batch.toString()))
+                .andExpect(status().isNoContent());
+        mvc.perform(get(summary).header("Authorization",mine)).andExpect(jsonPath("$.patterns").isEmpty());
     }
 
     @Test
@@ -170,9 +426,9 @@ class WorkspaceScheduleTest {
 
         String first = UUID.randomUUID().toString();
         for (String body : java.util.List.of(
-                chiefMessage(first, "Deep work is easier in the morning."),
+                chiefMessage(first, "我习惯上午学习。"),
                 chiefMessage(UUID.randomUUID().toString(), "When should I rehearse?"),
-                chiefMessage(first, "Deep work is easier in the morning.")
+                chiefMessage(first, "我习惯上午学习。")
         )) {
             var request = mvc.perform(post(chat).header("Authorization", mine).contentType(APPLICATION_JSON).content(body))
                     .andExpect(request().asyncStarted()).andReturn();
@@ -181,7 +437,7 @@ class WorkspaceScheduleTest {
         }
 
         mvc.perform(get(chat).header("Authorization", mine)).andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].question").value("Deep work is easier in the morning."))
+                .andExpect(jsonPath("$[0].question").value("我习惯上午学习。"))
                 .andExpect(jsonPath("$[0].progress[0].text").value("整理对话上下文"))
                 .andExpect(jsonPath("$[0].progress[2].detail").value(org.hamcrest.Matchers.containsString("近期对话 0 轮")))
                 .andExpect(jsonPath("$[0].progress[3].text").value("组织回复"))
@@ -192,7 +448,9 @@ class WorkspaceScheduleTest {
         mvc.perform(get(chat).header("Authorization", other)).andExpect(status().isOk())
                 .andExpect(jsonPath("$").isEmpty());
         org.assertj.core.api.Assertions.assertThat(contexts).hasSize(2);
-        org.assertj.core.api.Assertions.assertThat(contexts.get(1)).contains("Deep work is easier in the morning.");
+        org.assertj.core.api.Assertions.assertThat(json.readTree(contexts.get(1))
+                .at("/preferences/0/text").asText()).isEqualTo("我习惯上午学习");
+        org.assertj.core.api.Assertions.assertThat(contexts.get(1)).contains("我习惯上午学习。");
     }
 
     @Test

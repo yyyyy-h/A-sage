@@ -1,3 +1,4 @@
+import { OutcomeButtons, saveMarks } from './PlanningReview';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { CalendarCheck, MessageCircle, Sparkles, X } from 'lucide-react';
 import {
@@ -38,8 +39,8 @@ function changes(before: PlanContents, after: PlanContents) {
 
 type SelectedItem = { type: 'draft'; index: number } | { type: 'calendar'; id: string } | { type: 'group'; keys: string[] };
 
-export default function ChiefPlanPane({ target, shown, range, onRange, reloadVersion, onDiscuss }: {
-  target: PlanDay; shown: boolean; range: HourRange; onRange: (day: string, range: DaySummary) => void;
+export default function ChiefPlanPane({ onChanged, target, shown, range, onRange, reloadVersion, onDiscuss }: {
+  onChanged?: () => void; target: PlanDay; shown: boolean; range: HourRange; onRange: (day: string, range: DaySummary) => void;
   reloadVersion: number; onDiscuss: (target: PlanDay) => void;
 }) {
   const { day } = target;
@@ -82,6 +83,7 @@ export default function ChiefPlanPane({ target, shown, range, onRange, reloadVer
         setDifference(changes(view.draft.contents, next.draft.contents));
       } else setDifference([]);
       setEdits(undefined);
+      onChanged?.();
       snapshot.current = next;
       setView(next);
     } catch (failure) {
@@ -227,6 +229,12 @@ export default function ChiefPlanPane({ target, shown, range, onRange, reloadVer
       </div>
 
       <div className="chief-plan-followup">
+        {contents?.blocks.some(block => block.reason) && <details className="chief-plan-deferred">
+          <summary>为什么这样安排</summary>
+          <ul>{contents.blocks.map((block, index) => block.reason && <li key={index}>
+            <strong>{block.start} · {block.title}</strong> <span>{block.reason}</span>
+          </li>)}</ul>
+        </details>}
         {!!contents?.deferred.length && <details className="chief-plan-deferred">
           <summary>顺延 / 等待 · {contents.deferred.length} 项</summary>
           <ul>{contents.deferred.map((item, index) => <li key={index}><strong>{item.title}</strong> <span>{item.reason}</span></li>)}</ul>
@@ -265,6 +273,14 @@ export default function ChiefPlanPane({ target, shown, range, onRange, reloadVer
             </button>
           </li>)}
         </ul>}
+        {calendarEvent?.feedbackVersion && <OutcomeButtons entry={{ ...calendarEvent, description: '', taskId: null }}
+          disabled={!!busy || !!edits} onChange={entry => {
+            setSelected(undefined);
+            void run('保存执行反馈…', async () => {
+              await saveMarks([entry]);
+              return getDayPlan(day);
+            });
+          }} />}
         {calendarEvent && <p>{calendarEvent.allDay ? '全天' :
           `${clockLabel(minuteAt(calendarEvent.startsAt, day))}–${clockLabel(minuteAt(calendarEvent.endsAt, day))}`} · 日历安排</p>}
         {editor && selected?.type === 'draft' && <>

@@ -40,7 +40,8 @@ public class ChiefDayPlans {
     public record Deferred(String title, String reason) {}
     public record Contents(List<Block> blocks, List<Deferred> deferred) {}
     public record Draft(UUID revision, boolean applied, Contents contents) {}
-    public record CalendarBlock(UUID id, String title, LocalDateTime startsAt, LocalDateTime endsAt, boolean allDay, boolean replaceable) {}
+    public record CalendarBlock(UUID id, String title, LocalDateTime startsAt, LocalDateTime endsAt, boolean allDay, boolean replaceable,
+                                String outcome, Integer actualMinutes, UUID feedbackVersion) {}
     public record DayView(Draft draft, List<CalendarBlock> calendar) {}
 
     private final ChiefOfStaff chief;
@@ -88,6 +89,8 @@ public class ChiefDayPlans {
         var current = get(owner, day, zone);
         var earlier = db.readInTenant(owner, sql -> read(sql, owner, day.minusDays(1)));
         var context = chief.context(owner, now.toLocalDate(), chief.authorizedNotes(owner));
+        chief.addPlanningMemory(context, owner, now.toLocalDate(), zone);
+        chief.addBrief(context, owner, now);
         context.put("targetDay", day);
         context.put("localNow", now.withSecond(0).withNano(0));
         context.put("targetCalendar", current.calendar().stream().filter(event -> !event.replaceable()).toList());
@@ -294,13 +297,14 @@ public class ChiefDayPlans {
 
     private List<CalendarBlock> calendar(JdbcTemplate sql, UUID owner, LocalDate day, LocalDateTime now) {
         return sql.query("""
-                select id, title, starts_at, ends_at, all_day,
+                select id, title, starts_at, ends_at, all_day, outcome, actual_minutes, feedback_version,
                     coalesce(chief_plan_day = ? and starts_at >= ?, false) as replaceable
                 from app.workspace_events
                 where owner_id=? and starts_at < ? and ends_at > ? order by starts_at, id
                 """, (rs, i) -> new CalendarBlock(rs.getObject("id", UUID.class), rs.getString("title"),
                         rs.getObject("starts_at", LocalDateTime.class), rs.getObject("ends_at", LocalDateTime.class),
-                        rs.getBoolean("all_day"), rs.getBoolean("replaceable")),
+                        rs.getBoolean("all_day"), rs.getBoolean("replaceable"), rs.getString("outcome"),
+                        rs.getObject("actual_minutes", Integer.class), rs.getObject("feedback_version", UUID.class)),
                 day, now, owner, day.plusDays(1).atStartOfDay(), day.atStartOfDay());
     }
 

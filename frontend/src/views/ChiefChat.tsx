@@ -1,3 +1,5 @@
+import { api } from '../api/client';
+import type { Report } from './PlanningReview';
 import { ThinkingIcon, ProgressTimeline, formatDuration } from '../components/ProgressTimeline';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { ArrowUp, ChevronDown, ChevronUp, Check, Paperclip, Sparkles, X } from 'lucide-react';
@@ -97,12 +99,15 @@ function ChiefProgress({ stages, active = false, writing = false }: {
   );
 }
 
-export default function ChiefChat({ discussion, planDiscussion, onClearDiscussion, onPlanUpdated }: {
+export default function ChiefChat({ onReview, discussion, planDiscussion, onClearDiscussion, onPlanUpdated }: {
   discussion: { item: TaskSuggestion } | null;
   planDiscussion: PlanDay | null;
   onClearDiscussion: () => void;
+  onReview?: (text: string, saved: () => void) => void;
   onPlanUpdated: (day: string) => void;
 }) {
+  const [ask,setAsk] = useState<Report['daily'][number]>();
+  const [replyTo,setReplyTo] = useState('');
   const [expanded, setExpanded] = useState(false);
   const [input, setInput] = useState('');
   const [turns, setTurns] = useState<ChiefTurn[]>([]);
@@ -141,7 +146,7 @@ export default function ChiefChat({ discussion, planDiscussion, onClearDiscussio
   useEffect(() => {
     const element = transcript.current;
     if (expanded && element) element.scrollTop = element.scrollHeight;
-  }, [expanded, turns.length, pending]);
+  }, [expanded, turns.length, pending, ask?.questionId]);
 
   function followTranscript() {
     const element = transcript.current;
@@ -189,15 +194,37 @@ export default function ChiefChat({ discussion, planDiscussion, onClearDiscussio
     }
   }
 
+  useEffect(() => {
+    let active=true;
+    let timer: ReturnType<typeof setTimeout>;
+    let version=0;
+    async function check() {
+      clearTimeout(timer);
+      const id=++version;
+      let delay=60000;
+      try {
+        const data=await api<Report>('/api/workspace/planning-review?day='+localDayKey(new Date()));
+        if (!active || id!==version) return;
+        const next=data.daily?.find(r=>r.questionId && r.question);
+        setAsk(next);
+        if (data.daily?.some(r=>r.status==='running')) delay=3000;
+      } catch { /* keep the conversation available when the review service is offline */ }
+      if (active && id===version) timer=setTimeout(check,delay);
+    }
+    void check();
+    window.addEventListener('review-change',check);
+    return ()=>{active=false;clearTimeout(timer);window.removeEventListener('review-change',check);};
+  },[]);
+  const replying=!!ask?.questionId && replyTo===ask.questionId && !planDiscussion && !discussion;
   const blocked = !!pending || loading || uploading || attachments.some(({ status }) => status !== 'ready');
   const proposal = discussion ? undefined : latestPlanProposal(turns.at(-1), planDiscussion);
 
   async function send(mode: 'chat' | 'draft' | 'calendar' = 'chat') {
-    const applyPlan = mode === 'calendar' || (mode === 'chat' && !!proposal && attachments.length === 0 && confirmsPlan(input));
+    const applyPlan = mode === 'calendar' || (mode === 'chat' && !replying && !!proposal && attachments.length === 0 && confirmsPlan(input));
     const updatePlan = mode === 'draft';
     const approved = applyPlan || (updatePlan && !input.trim() && !attachments.length) ? proposal : undefined;
     const typed = input.trim();
-    const text = typed || (applyPlan ? (proposal?.partial ? '确认局部调整' : '按这版安排更新当天日程。')
+    const text = replying && typed && mode==='chat' ? '【复盘回应 '+replyTo+'】'+typed : typed || (applyPlan ? (proposal?.partial ? '确认局部调整' : '按这版安排更新当天日程。')
       : updatePlan ? '根据我们刚才讨论的安排更新当天草案。'
       : attachments.length ? '请阅读我附上的文件，并概括主要内容。' : '');
     if (!text || blocked) return;
@@ -226,6 +253,11 @@ export default function ChiefChat({ discussion, planDiscussion, onClearDiscussio
         setStages((current) => [...(finished ? current.slice(0, -1) : current), stage]);
         followTranscript();
       });
+      if (replying && typed) {
+        setReplyTo('');
+        setAsk(undefined);
+        window.dispatchEvent(new Event('review-change'));
+      }
       setTurns((current) => current.some(({ id }) => saved.id === id) ? current : [...current, saved]);
       retry.current = undefined;
       setAttachments([]);
@@ -251,7 +283,7 @@ export default function ChiefChat({ discussion, planDiscussion, onClearDiscussio
         }
       }}>
       <header className="chief-chat-header">
-        <h2 id={titleId}><Sparkles size={17} aria-hidden="true" />与幕僚长对话</h2>
+        <h2 id={titleId}><Sparkles size={17} aria-hidden="true" />与幕僚长对话{ask && !expanded && <button className="ghost" type="button" onClick={()=>setExpanded(true)}>有个复盘问题</button>}</h2>
         <button type="button" className="ghost" ref={expandButton}
           aria-expanded={expanded} aria-controls={historyId}
           title={expanded ? '收起对话' : '展开对话'}
@@ -263,7 +295,7 @@ export default function ChiefChat({ discussion, planDiscussion, onClearDiscussio
       <div className="chief-chat-history" id={historyId} inert={!expanded} ref={transcript} aria-label="幕僚长对话记录" role="region">
         <div className="chief-chat-messages">
           {loading && <p className="chief-chat-empty" role="status">正在读取对话记录…</p>}
-          {!loading && !error && !turns.length && !pending && <p className="chief-chat-empty">可以从今天最需要做的取舍聊起。</p>}
+          {!loading && !error && !turns.length && !pending && !ask && <p className="chief-chat-empty">可以从今天最需要做的取舍聊起。</p>}
           {turns.map((turn) => <article key={turn.id} className="chief-chat-turn">
             <div className="chief-chat-question">
               {turn.suggestionTitle && <small>{turn.suggestionTitle}</small>}
@@ -280,8 +312,22 @@ export default function ChiefChat({ discussion, planDiscussion, onClearDiscussio
                 onClick={() => void send('calendar')}>{proposal.partial ? '确认局部调整' : `用这版更新${proposal.target.label}日程`}</button></>}
             </div>
           </article>)}
+          {ask && !pending && !discussion && !planDiscussion && <article className="review-ask">
+            <small>{ask.day} · 幕僚长想了解</small>
+            <p>{ask.question}</p>
+            <button className="ghost" type="button" onClick={()=>{
+              setReplyTo(replying?'':ask.questionId!);
+              document.querySelector<HTMLTextAreaElement>('.chief-chat-input textarea')?.focus();
+            }}>{replying?'取消引用':'回答这个问题'}</button>
+            <button type="button" className="ghost" onClick={async()=>{
+              try {
+                await api<void>('/api/workspace/planning-review/questions/'+ask.questionId,{method:'DELETE'});
+                setAsk(undefined);setReplyTo('');
+              } catch { setError('暂时无法跳过问题'); }
+            }}>跳过</button>
+          </article>}
           {pending && <article className="chief-chat-turn">
-            <div className="chief-chat-question">{pending.text}</div>
+            <div className="chief-chat-question">{pending.text.replace(/^【复盘回应 [^】]+】/,'')}</div>
             <div className="chief-chat-answer">
               <ChiefProgress stages={stages} active writing={!!preview} />
               {preview && <Markdown text={preview} />}
@@ -295,6 +341,10 @@ export default function ChiefChat({ discussion, planDiscussion, onClearDiscussio
           onClick={() => { setError(''); setLoading(true); setHistoryVersion((n) => n + 1); }}>重新加载</button>}
       </div>}
       <form className="chief-chat-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void send(); }}>
+        {onReview && !pending && !attachments.length && /完成|做完|没做|推迟|延期|延后|搞定/.test(input) &&
+          <div className="chief-chat-topic"><span>记录今天的执行情况？</span>
+            <button type="button" className="ghost" onClick={() => onReview(input, () => setInput(''))}>预填回顾</button>
+          </div>}
         {(discussion || planDiscussion) && <div className="chief-chat-topic">
           <span>{planDiscussion ? `讨论 · ${planDiscussion.label}安排` : `讨论 · ${discussion?.item.title}`}</span>
           {planDiscussion && !proposal?.partial && <button type="button" className="ghost" disabled={blocked}
@@ -315,7 +365,7 @@ export default function ChiefChat({ discussion, planDiscussion, onClearDiscussio
         <div className="chief-chat-input">
           <button type="button" className="ghost" aria-label="添加附件" disabled={!!pending || uploading || attachments.length >= 6}
             onClick={() => fileInput.current?.click()}><Paperclip size={16} aria-hidden="true" /></button>
-          <textarea aria-label="给幕僚长发消息" placeholder="和幕僚长聊聊现在要处理的事…" rows={expanded ? 2 : 1} maxLength={4000}
+          <textarea aria-label="给幕僚长发消息" placeholder={replying?'说说你当时是怎么决定的…':'和幕僚长聊聊现在要处理的事…'} rows={expanded ? 2 : 1} maxLength={replying ? 3700 : 4000}
             value={input} disabled={!!pending} onChange={(event) => setInput(event.target.value)}
             onPaste={(event) => {
               const files = filesFromClipboard(event.clipboardData);

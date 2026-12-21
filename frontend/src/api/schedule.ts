@@ -4,7 +4,8 @@ export type TaskStatus = 'todo' | 'doing' | 'done';
 export type TaskInput = { title: string; description?: string; dueOn?: string | null; estimatedMinutes?: number | null; status?: TaskStatus };
 export type Task = { id: string; title: string; description: string; dueOn: string | null; estimatedMinutes: number | null; status: TaskStatus; scheduled: boolean };
 export type EventInput = { title: string; description: string; taskId: string | null; startsAt: string; endsAt: string; allDay: boolean };
-export type ScheduleEvent = EventInput & { id: string };
+export type Outcome = 'done' | 'missed' | 'postponed';
+export type ScheduleEvent = EventInput & { id: string; feedbackVersion?: string; outcome?: Outcome | null; actualMinutes?: number | null };
 
 const tasksUrl = '/api/workspace/tasks';
 const eventsUrl = '/api/workspace/events';

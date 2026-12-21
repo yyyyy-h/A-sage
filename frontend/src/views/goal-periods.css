@@ -1,0 +1,37 @@
+dialog.period-panel {
+  position: fixed; inset: 0 0 0 auto; margin: 0; box-sizing: border-box; width: min(490px,100vw);
+  max-width: 100vw; height: 100dvh; max-height: 100dvh; padding: 0 24px 32px;
+  border: 0; border-inline-start: 1px solid var(--border); box-shadow: -12px 0 50px #21334d15;
+  color: var(--text); background: var(--surface); font-size: 14px; overflow-wrap: anywhere;
+}
+.period-panel::backdrop { background: #16253c36; }
+.period-panel :is(header,footer,nav,.period-range,.period-chips,.period-link), .period-panel button {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.period-panel header,.period-panel footer { position: sticky; background: var(--surface); padding: 18px 0; z-index: 1; }
+.period-panel header { top: 0; justify-content: space-between; }
+.period-panel footer { bottom: 0; justify-content: flex-end; }
+.period-panel h2 { margin: 0; font-size: 19px; }
+.period-panel h3 { font-size: 14px; margin: 22px 0 8px; }
+.period-panel :is(small,p) { color: var(--muted); line-height: 1.65; }
+.period-panel nav,.period-panel .period-range { margin-bottom: 16px; }
+.period-panel .ghost { padding: 7px 10px; font-size: 13px; }
+.period-panel label { display: grid; gap: 7px; margin: 16px 0; }
+.period-panel input:not([type=checkbox]),.period-chips button {
+  min-width: 0; padding: 10px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); color: inherit;
+}
+.period-chips button[aria-pressed=true] { background: var(--text); color: var(--surface); }
+.period-panel article { --tone: light-dark(#506db5,#a9c4ff); margin: 14px 0; border-radius: 14px; padding: 16px;
+  background: color-mix(in srgb,var(--tone) 7%,var(--surface)); }
+.period-panel .period-month { --tone: light-dark(#258071,#88dcc8); border-left: 3px solid var(--tone); }
+.period-panel :is(.period-title,.period-action) { width: 100%; color: inherit; text-align: left; background: none; border: 0; padding: 5px 0; }
+.period-title small,.period-action svg { margin-left: auto; }
+.period-panel .period-action { margin-top: 6px; border-top: 1px solid var(--border); padding-top: 10px; }
+.period-panel article button:hover { color: var(--tone); }
+.period-panel article .ghost { margin-top: 10px; }
+.period-panel progress { display: block; width: 100%; height: 7px; margin-top: 8px; accent-color: var(--tone); }
+@media(prefers-reduced-motion:no-preference) {
+  .period-panel[open] { animation: period-in .23s ease-out; }
+  .period-panel article { animation: ui-reveal .2s ease-out; }
+  @keyframes period-in { from {transform: translateX(35px); opacity: 0;} }
+}
