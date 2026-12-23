@@ -723,3 +723,4 @@
 2026-12-23 将 README 全文改写为英文，重构项目定位、执行能力、架构和部署说明。已核对内部链接、章节锚点、命令与旧版一致性及空白检查。未验证 GitHub 在线渲染。
 2026-12-23 恢复 README 原标语 The Loyal Minister of a Tyrant 及斜体样式，已核对仅替换标语一行。
 2026-12-23 README 按两行展示指定的 9 个徽章，保留原标语。仓库未声明许可证，标为 Not specified。核对数量与版本，git diff --check 通过，未验证在线渲染。
+2026-12-23 GitHub 仓库更名为 A-sage，核实仓库 ID 一致；更新 origin 为 HTTPS 新地址和 README 徽章、克隆及目录命令。

@@ -11,8 +11,8 @@
   </p>
   <p>
     <img src="https://img.shields.io/badge/License-Not%20specified-64748B?style=flat-square" alt="License not specified">
-    <a href="https://github.com/yyyyy-h/notes-agent/commits/main/"><img src="https://img.shields.io/github/last-commit/yyyyy-h/notes-agent/main?style=flat-square&amp;label=Last%20Commit&amp;color=427D73" alt="Last Commit"></a>
-    <a href="https://github.com/yyyyy-h/notes-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/yyyyy-h/notes-agent/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI"></a>
+    <a href="https://github.com/yyyyy-h/A-sage/commits/main/"><img src="https://img.shields.io/github/last-commit/yyyyy-h/A-sage/main?style=flat-square&amp;label=Last%20Commit&amp;color=427D73" alt="Last Commit"></a>
+    <a href="https://github.com/yyyyy-h/A-sage/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/yyyyy-h/A-sage/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI"></a>
   </p>
   <p>
     <img src="https://img.shields.io/badge/Java-21-B65C35?style=flat-square" alt="Java 21">
@@ -73,8 +73,8 @@ Docker and Docker Compose are required.
 ### 1. Configure the environment
 
 ~~~bash
-git clone https://github.com/yyyyy-h/notes-agent.git
-cd notes-agent
+git clone https://github.com/yyyyy-h/A-sage.git
+cd A-sage
 cp .env.docker.example .env.docker
 ~~~
 
