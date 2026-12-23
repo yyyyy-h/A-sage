@@ -1,7 +1,7 @@
 <div align="center">
   <img src="frontend/public/a-sage-icon.png" width="88" height="88" alt="A-sage">
   <h1>A-sage</h1>
-  <p><strong>A personal AI chief of staff for reflection, planning, and daily execution.</strong></p>
+  <p><em>The Loyal Minister of a Tyrant</em></p>
   <p>
     <a href="#the-workspace">Workspace</a> &nbsp;·&nbsp;
     <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
@@ -9,7 +9,19 @@
     <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
     <a href="#development">Development</a>
   </p>
-  <a href="https://github.com/yyyyy-h/notes-agent/actions/workflows/ci.yml"><img src="https://github.com/yyyyy-h/notes-agent/actions/workflows/ci.yml/badge.svg" alt="Continuous integration"></a>
+  <p>
+    <img src="https://img.shields.io/badge/License-Not%20specified-64748B?style=flat-square" alt="License not specified">
+    <a href="https://github.com/yyyyy-h/notes-agent/commits/main/"><img src="https://img.shields.io/github/last-commit/yyyyy-h/notes-agent/main?style=flat-square&amp;label=Last%20Commit&amp;color=427D73" alt="Last Commit"></a>
+    <a href="https://github.com/yyyyy-h/notes-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/yyyyy-h/notes-agent/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI"></a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/Java-21-B65C35?style=flat-square" alt="Java 21">
+    <img src="https://img.shields.io/badge/Python-3.12-3975A5?style=flat-square&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
+    <img src="https://img.shields.io/badge/React-256780?style=flat-square&amp;logo=react&amp;logoColor=white" alt="React">
+    <img src="https://img.shields.io/badge/PostgreSQL-365E83?style=flat-square&amp;logo=postgresql&amp;logoColor=white" alt="PostgreSQL">
+    <img src="https://img.shields.io/badge/Neo4j-347969?style=flat-square&amp;logo=neo4j&amp;logoColor=white" alt="Neo4j">
+    <img src="https://img.shields.io/badge/Docker-2369AD?style=flat-square&amp;logo=docker&amp;logoColor=white" alt="Docker">
+  </p>
 </div>
 
 ---
