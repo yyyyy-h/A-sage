@@ -919,9 +919,13 @@ describe('App（聊天式）', () => {
 
   it('从任务看板进入幕僚长，在工作台里引用建议并继续独立对话', async () => {
     window.history.replaceState(null, '', '/tasks');
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:chief-image';
+      static revokeObjectURL = vi.fn();
+    });
     const suggestion = { id: 'suggest-1', title: '提前彩排', reason: '下周需要做演示。',
       noteId: 'n1', noteTitle: '本周笔记', evidence: '还没有做过彩排。' };
-    const turn = { id: 't1', question: '我今天应该怎么安排？', answer: '先留出二十分钟彩排。',
+    const turn = { attachments: [{ id: 'attached', name: '安排.png' }], id: 't1', question: '我今天应该怎么安排？', answer: '先留出二十分钟彩排。',
       suggestionTitle: suggestion.title, createdAt: '2026-12-09T00:00:00Z', progress: ['整理对话上下文', { text: '组织回复', detail: '已载入 2 篇笔记', elapsedMs: 350 }] };
     let sent = false;
     let stream!: ReadableStreamDefaultController<Uint8Array>;
@@ -932,7 +936,8 @@ describe('App（聊天式）', () => {
       ['GET', '/api/workspace/tasks', []],
       ['GET', '/api/workspace/task-suggestions', [suggestion]],
       ['GET', '/api/workspace/chief-chat', () => sent ? [turn] : []],
-      ['POST', '/api/library', { id: 'attached', name: '安排.txt', mime: 'text/plain', status: 'ready' }],
+      ['GET', '/api/library/attached/file', {}],
+      ['POST', '/api/library', { id: 'attached', name: '安排.png', mime: 'image/png', status: 'ready' }],
       ['POST', '/api/workspace/chief-chat', () => { sent = true; return new ReadableStream({
         start(controller) {
           stream = controller;
@@ -950,16 +955,18 @@ describe('App（聊天式）', () => {
     const chat = await screen.findByRole('dialog', { name: '与幕僚长对话' });
     expect(within(chat).getByText(/讨论.*提前彩排/)).toBeVisible();
     const composer = within(chat).getByRole('textbox', { name: '给幕僚长发消息' });
-    fireEvent.paste(composer, { clipboardData: { files: [new File(['上午开会'], '安排.txt', { type: 'text/plain' })] } });
-    expect(await within(chat).findByText('安排.txt')).toBeVisible();
+    fireEvent.paste(composer, { clipboardData: { files: [new File(['上午开会'], '安排.png', { type: 'image/png' })] } });
+    expect(await within(chat).findByText('安排.png')).toBeVisible();
     fireEvent.change(composer, { target: { value: turn.question } });
     fireEvent.click(within(chat).getByRole('button', { name: '发送给幕僚长' }));
     expect(await within(chat).findByText('已载入 2 篇笔记')).toBeVisible();
+    expect(await within(chat).findByAltText('安排.png')).toBeVisible();
     await act(async () => push('stage_end', turn.progress[1] as object));
     expect(within(chat).getAllByText('已载入 2 篇笔记')).toHaveLength(1);
     expect(within(chat).getByText('350 毫秒')).toBeVisible();
     await act(async () => { push('done', turn); stream.close(); });
     expect(await within(chat).findByText(turn.answer)).toBeVisible();
+    expect(await screen.findByAltText('安排.png')).toBeVisible();
     expect(window.location.pathname).toBe('/chief-of-staff');
     const request = fetchMock.mock.calls.find(([url, init]) => url === '/api/workspace/chief-chat' && init?.method === 'POST');
     expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ text: turn.question, suggestionId: suggestion.id, attachmentIds: ['attached'] });
@@ -970,6 +977,7 @@ describe('App（聊天式）', () => {
     fireEvent.click(await screen.findByRole('button', { name: /幕僚长.*1 条待查看/ }));
     fireEvent.click(screen.getByRole('button', { name: '展开对话' }));
     expect(await screen.findByText(turn.answer)).toBeVisible();
+    expect(await screen.findByAltText('安排.png')).toBeVisible();
     const progress = screen.getByText('已完成处理').closest('details')!;
     expect(progress).not.toHaveAttribute('open');
     fireEvent.click(within(progress).getByText('已完成处理'));
@@ -994,6 +1002,30 @@ describe('App（聊天式）', () => {
     expect(screen.queryByText('候选事项 4')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '展开其余 2 条建议' }));
     expect(screen.getByText('候选事项 5')).toBeVisible();
+  });
+
+  it('撤销按钮指向原操作，刷新历史后移除按钮', async () => {
+    window.history.replaceState(null, '', '/chief-of-staff');
+    let undone = false;
+    const item = { id: 'op1', question: '提交作业标记完成', answer: '已更新任务' };
+    const receipt = { id: 'op2', question: '撤销这次操作', answer: '已恢复任务', createdAt: new Date().toISOString() };
+    const calls = mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/workspace/task-suggestions', []],
+      ['GET', '/api/workspace/day-plans', { draft: null, calendar: [] }],
+      ['GET', '/api/workspace/chief-chat', () => undone ? [item, receipt] : [{ ...item, undoable: true }]],
+      ['POST', '/api/workspace/chief-chat', () => {
+        undone = true;
+        return dialogueStream(receipt);
+      }],
+    ]);
+    render(<App initialSession />);
+    fireEvent.click(screen.getByRole('button', { name: '展开对话' }));
+    fireEvent.click(await screen.findByRole('button', { name: '撤销这次操作' }));
+    expect(await screen.findByText('已恢复任务')).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole('button', { name: '撤销这次操作' })).toBeNull());
+    const call = calls.mock.calls.find(([url, init]) => url === '/api/workspace/chief-chat' && init?.method === 'POST');
+    expect(JSON.parse(String(call?.[1]?.body)).undoId).toBe('op1');
   });
 
   it('确认中带有修改要求时继续讨论，普通时间描述不提供写入按钮', async () => {

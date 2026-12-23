@@ -7,4 +7,5 @@ pytest>=8
 tokenizers>=0.21,<1
 pypdfium2>=4.30,<6
 Pillow>=11,<13
+python-calamine==0.6.1
 graphiti-core==0.32.1

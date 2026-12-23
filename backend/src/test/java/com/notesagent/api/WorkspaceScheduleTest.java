@@ -1,5 +1,7 @@
 package com.notesagent.api;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.any;
@@ -724,6 +726,109 @@ class WorkspaceScheduleTest {
                         "id", id, "text", "明天怎么排？", "today", day.minusDays(1), "zone", "UTC")))).andReturn();
         mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")))
                 .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("<sche"))));
+    }
+
+    @Test
+    void directCalendarImportChecksIntentAndDeduplicatesAcrossDates() throws Exception {
+        String mine = auth();
+        var day = java.time.LocalDate.now().plusDays(30);
+        var next = day.plusDays(1);
+        doAnswer(call -> {
+            java.util.function.Consumer<String> emit = call.getArgument(2);
+            emit.accept("""
+                    <schedule>{"createEvents":[
+                    {"title":"Math","description":"Room 103","startsAt":"%1$sT08:00","endsAt":"%1$sT09:30"},
+                    {"title":"History","startsAt":"%2$sT10:00","endsAt":"%2$sT12:00"}]}</schedule>
+                    """.formatted(day, next));
+            return null;
+        }).when(model).streamComplete(anyString(), anyString(), any());
+        when(model.complete(anyString(), anyString())).thenReturn(
+                new LlmClient.Completion("SKIP", 0, 0, "fake"),
+                new LlmClient.Completion("CREATE", 0, 0, "fake"));
+        for (String text : java.util.List.of("能写入日程吗？", "给我写入日程", "再导入一次")) {
+            var request = mvc.perform(post("/api/workspace/chief-chat").header("Authorization", mine)
+                    .contentType(APPLICATION_JSON).content(chiefMessage(UUID.randomUUID().toString(), text))).andReturn();
+            mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")));
+            mvc.perform(get(EVENTS + "?from=" + day + "&to=" + next.plusDays(1)).header("Authorization", mine))
+                    .andExpect(jsonPath("$.length()").value(text.contains("？") ? 0 : 2));
+        }
+        command(mine,"{\"action\":\"undo\"}");
+        mvc.perform(get(EVENTS + "?from=" + day + "&to=" + next.plusDays(1)).header("Authorization", mine))
+                .andExpect(jsonPath("$").isEmpty());
+    }
+
+    private String command(String mine, String action) throws Exception {
+        doAnswer(call -> {
+            java.util.function.Consumer<String> emit = call.getArgument(2);
+            emit.accept("<schedule>{\"tool\":" + action + "}</schedule>");
+            return null;
+        }).when(model).streamComplete(anyString(),anyString(),any());
+        when(model.complete(anyString(),anyString())).thenReturn(new LlmClient.Completion("ALLOW",0,0,"fake"));
+        var request = mvc.perform(post("/api/workspace/chief-chat").header("Authorization",mine)
+                .contentType(APPLICATION_JSON).content(chiefMessage(UUID.randomUUID().toString(),"执行操作"))).andReturn();
+        return mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")))
+                .andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void tasksAndCalendarCommandsWithOwnerScopedUndo() throws Exception {
+        String mine = auth();
+        String other = auth();
+        assertThat(command(mine,"{\"action\":\"taskAdd\",\"title\":\"Essay\",\"estimatedMinutes\":30}")).contains("\"undoable\":true");
+        assertThat(command(other,"{\"action\":\"taskList\"}")).doesNotContain("Essay");
+        assertThat(command(mine,"{\"action\":\"taskEdit\",\"title\":\"Essay\",\"status\":\"done\"}")).contains("已完成");
+        command(mine,"{\"action\":\"taskDelete\",\"title\":\"Essay\"}");
+        assertThat(command(mine,"{\"action\":\"taskList\"}")).doesNotContain("Essay");
+        command(mine,"{\"action\":\"undo\"}");
+        assertThat(command(mine,"{\"action\":\"taskList\"}")).contains("Essay","30 分钟","已完成");
+        command(mine,"{\"action\":\"undo\"}");
+        assertThat(command(mine,"{\"action\":\"taskList\"}")).contains("待办");
+        mvc.perform(post(EVENTS).header("Authorization",mine).contentType(APPLICATION_JSON).content("""
+                {"title":"Exam","startsAt":"2030-01-01T10:00","endsAt":"2030-01-01T11:00","allDay":false}
+                """)).andExpect(status().isNoContent());
+        assertThat(command(mine,"""
+                {"action":"eventEdit","title":"Exam","from":"2030-01-01","startsAt":"2030-02-02T12:00"}
+                """)).contains("13:00");
+        command(mine,"""
+                {"action":"eventDelete","title":"Exam","from":"2030-02-02"}
+                """);
+        assertThat(command(mine,"{\"action\":\"eventList\"}")).doesNotContain("Exam");
+        command(mine,"{\"action\":\"undo\"}");
+        command(mine,"{\"action\":\"undo\"}");
+        assertThat(command(mine,"{\"action\":\"eventList\",\"from\":\"2030-01-01\"}")).contains("Exam","10:00");
+    }
+
+    @Test
+    void undoRestoresLinksAndRefusesToOverwriteManualChanges() throws Exception {
+        String mine = auth();
+        String weekly = "/api/workspace/weekly-goals?day=" + java.time.LocalDate.now();
+        String chat = "/api/workspace/chief-chat";
+        command(mine,"{\"action\":\"taskAdd\",\"title\":\"Read\"}");
+        var board = mvc.perform(get(TASKS).header("Authorization",mine)).andReturn();
+        String task = json.readTree(board.getResponse().getContentAsString()).at("/0/id").asText();
+        mvc.perform(post(weekly).header("Authorization",mine).contentType(APPLICATION_JSON).content("""
+                {"title":"Books","taskIds":["%s"]}
+                """.formatted(task))).andExpect(status().isOk());
+        mvc.perform(post(EVENTS).header("Authorization",mine).contentType(APPLICATION_JSON).content("""
+                {"title":"Read","taskId":"%s","startsAt":"2030-01-01T10:00","endsAt":"2030-01-01T11:00"}
+                """.formatted(task))).andExpect(status().isNoContent());
+        command(mine,"{\"action\":\"taskDelete\",\"title\":\"Read\"}");
+        command(mine,"{\"action\":\"undo\"}");
+        mvc.perform(get(TASKS).header("Authorization",mine)).andExpect(jsonPath("$[0].scheduled").value(true));
+        mvc.perform(get(weekly).header("Authorization",mine)).andExpect(content().string(org.hamcrest.Matchers.containsString(task)));
+        command(mine,"{\"action\":\"taskEdit\",\"title\":\"Read\",\"status\":\"done\"}");
+        var history = mvc.perform(get(chat).header("Authorization",mine)).andReturn();
+        String edit = json.readTree(history.getResponse().getContentAsString()).at("/3/id").asText();
+        mvc.perform(put(TASKS+"/"+task).header("Authorization",mine).contentType(APPLICATION_JSON)
+                .content("{\"title\":\"Manual\"}")).andExpect(status().isNoContent());
+        var undo = mvc.perform(post(chat).header("Authorization",mine).contentType(APPLICATION_JSON)
+                .content(json.writeValueAsString(java.util.Map.of("id",UUID.randomUUID(),"text","撤销这次操作",
+                        "today",java.time.LocalDate.now(),"undoId",edit)))).andReturn();
+        mvc.perform(asyncDispatch(undo)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:error")));
+        mvc.perform(get(TASKS).header("Authorization",mine)).andExpect(jsonPath("$[0].title").value("Manual"));
+        command(mine,"{\"action\":\"taskAdd\",\"title\":\"Manual\"}");
+        assertThat(command(mine,"{\"action\":\"taskDelete\",\"title\":\"Manual\"}")).contains("同名");
+        mvc.perform(get(TASKS).header("Authorization",mine)).andExpect(jsonPath("$.length()").value(2));
     }
 
     private String chiefMessage(String id, String text) throws Exception {

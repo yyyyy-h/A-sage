@@ -1,7 +1,7 @@
 import { api, ApiRequestError, readEventStream } from './client';
 import { localDayKey, localZone, type PlanContents } from './chief-plans';
 
-export type ChiefStep = { text: string; detail?: string; elapsedMs?: number | null };
+export type ChiefStep = { calendarWrite?: boolean; text: string; detail?: string; elapsedMs?: number | null };
 type Original = { id: string; title: string; startsAt: string; endsAt: string };
 type Patch = {
   changes: { action: 'move' | 'add' | 'cancel'; eventId: string | null; title: string; start: string | null; end: string | null }[];
@@ -12,7 +12,9 @@ export type ChiefProposal = { day: string } & (
   { contents: PlanContents; patch?: null } | { contents: null; patch: Patch }
 );
 export type ChiefTurn = {
+  undoable?: boolean;
   proposal?: ChiefProposal | null;
+  attachments?: { id: string; name: string }[];
   id: string; question: string; answer: string; suggestionTitle: string | null; createdAt: string; progress?: (ChiefStep | string)[];
 };
 
@@ -21,7 +23,7 @@ const chatUrl = '/api/workspace/chief-chat';
 export const chiefChatHistory = () => api<ChiefTurn[]>(chatUrl);
 
 export async function sendChiefMessage(
-  message: { id: string; text: string; suggestionId?: string; planDay?: string; proposalId?: string; updatePlan?: boolean; applyPlan?: boolean; attachmentIds?: string[] },
+  message: { id: string; undoId?: string; text: string; suggestionId?: string; planDay?: string; proposalId?: string; updatePlan?: boolean; applyPlan?: boolean; attachmentIds?: string[] },
   onDelta: (text: string) => void, onStage: (step: ChiefStep, finished: boolean) => void,
 ): Promise<ChiefTurn> {
   const today = localDayKey(new Date());

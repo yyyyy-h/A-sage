@@ -34,3 +34,18 @@ def test_flash_uses_multimodal_user_message_only_when_images_are_present():
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}},
     ]
     assert model._payload("system", "plain question", stream=True)["messages"][1]["content"] == "plain question"
+
+
+def test_excel_preserves_sheet_rows_and_empty_columns():
+    import zipfile
+
+    mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("xl/workbook.xml", '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="考试" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        archive.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+        archive.writestr("xl/worksheets/sheet1.xml", '<worksheet><sheetData><row r="2"><c r="A2" t="inlineStr"><is><t>数学</t></is></c><c r="C2"><v>103</v></c></row></sheetData></worksheet>')
+    pages = parse_file(buf.getvalue(), mime)["pages"]
+    assert "考试" in pages[0] and "2\t数学\t\t103" in pages[0]
+    with pytest.raises(ValueError):
+        parse_file(b"not a workbook", mime)

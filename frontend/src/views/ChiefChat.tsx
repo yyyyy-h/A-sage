@@ -2,10 +2,11 @@ import { api } from '../api/client';
 import type { Report } from './PlanningReview';
 import { ThinkingIcon, ProgressTimeline, formatDuration } from '../components/ProgressTimeline';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { ArrowUp, ChevronDown, ChevronUp, Check, Paperclip, Sparkles, X } from 'lucide-react';
+import { ArrowUp, Undo2, ChevronDown, ChevronUp, Check, Paperclip, Sparkles, X } from 'lucide-react';
 import { chiefChatHistory, sendChiefMessage, type ChiefProposal, type ChiefStep, type ChiefTurn } from '../api/chief-chat';
 import { localDayKey } from '../api/chief-plans';
 import type { TaskSuggestion } from '../api/schedule';
+import { LIBRARY_FILE_ACCEPT } from './LibraryView';
 import Markdown from '../components/Markdown';
 import ChatAttachment from '../components/ChatAttachment';
 import { filesFromClipboard, useAttachmentStatus } from '../components/chat-attachments';
@@ -14,7 +15,7 @@ import type { PlanDay } from './ChiefPlanPane';
 
 type PlanProposal = { id: string; partial: boolean; target: PlanDay };
 
-type Draft = { id: string; text: string; suggestionId?: string; suggestionTitle?: string; planDay?: string; proposalId?: string; updatePlan: boolean; applyPlan: boolean; attachmentIds: string[] };
+type Draft = { id: string; undoId?: string; text: string; suggestionId?: string; suggestionTitle?: string; planDay?: string; proposalId?: string; updatePlan: boolean; applyPlan: boolean; attachmentIds: string[] };
 
 function latestPlanProposal(turn: ChiefTurn | undefined, topic: PlanDay | null): PlanProposal | undefined {
   if (!turn?.proposal) return;
@@ -104,7 +105,7 @@ export default function ChiefChat({ onReview, discussion, planDiscussion, onClea
   planDiscussion: PlanDay | null;
   onClearDiscussion: () => void;
   onReview?: (text: string, saved: () => void) => void;
-  onPlanUpdated: (day: string) => void;
+  onPlanUpdated: (day?: string) => void;
 }) {
   const [ask,setAsk] = useState<Report['daily'][number]>();
   const [replyTo,setReplyTo] = useState('');
@@ -181,7 +182,14 @@ export default function ChiefChat({ onReview, discussion, planDiscussion, onClea
     }
   }
 
-  async function openAttachment(file: LibraryFile) {
+  function messageFiles(files?: Pick<LibraryFile, 'id' | 'name'>[]) {
+    if (!files?.length) return null;
+    return <div className="chat-message-attachments">
+      {files.map(file => <ChatAttachment key={file.id} file={file} onOpen={() => void openAttachment(file)} />)}
+    </div>;
+  }
+
+  async function openAttachment(file: Pick<LibraryFile, 'id' | 'name'>) {
     try {
       const url = await libraryFileUrl(file.id);
       const link = document.createElement('a');
@@ -219,23 +227,23 @@ export default function ChiefChat({ onReview, discussion, planDiscussion, onClea
   const blocked = !!pending || loading || uploading || attachments.some(({ status }) => status !== 'ready');
   const proposal = discussion ? undefined : latestPlanProposal(turns.at(-1), planDiscussion);
 
-  async function send(mode: 'chat' | 'draft' | 'calendar' = 'chat') {
+  async function send(mode: 'chat' | 'draft' | 'calendar' | 'undo' = 'chat', undoId?: string) {
     const applyPlan = mode === 'calendar' || (mode === 'chat' && !replying && !!proposal && attachments.length === 0 && confirmsPlan(input));
     const updatePlan = mode === 'draft';
     const approved = applyPlan || (updatePlan && !input.trim() && !attachments.length) ? proposal : undefined;
     const typed = input.trim();
-    const text = replying && typed && mode==='chat' ? '【复盘回应 '+replyTo+'】'+typed : typed || (applyPlan ? (proposal?.partial ? '确认局部调整' : '按这版安排更新当天日程。')
+    const text = undoId ? "撤销这次操作" : replying && typed && mode==='chat' ? '【复盘回应 '+replyTo+'】'+typed : typed || (applyPlan ? (proposal?.partial ? '确认局部调整' : '按这版安排更新当天日程。')
       : updatePlan ? '根据我们刚才讨论的安排更新当天草案。'
       : attachments.length ? '请阅读我附上的文件，并概括主要内容。' : '');
     if (!text || blocked) return;
-    const suggestion = discussion?.item;
-    const planDay = approved?.target.day ?? planDiscussion?.day;
+    const suggestion = undoId ? undefined : discussion?.item;
+    const planDay = undoId ? undefined : approved?.target.day ?? planDiscussion?.day;
     const attachmentIds = attachments.map(({ id }) => id);
     const previous = retry.current;
-    const draft = previous?.text === text && previous.suggestionId === suggestion?.id
+    const draft = previous?.text === text && previous.undoId === undoId && previous.suggestionId === suggestion?.id
       && previous.planDay === planDay && previous.proposalId === approved?.id && previous.updatePlan === updatePlan && previous.applyPlan === applyPlan
       && previous.attachmentIds.join(',') === attachmentIds.join(',')
-      ? previous : { id: crypto.randomUUID(), text, suggestionId: suggestion?.id, suggestionTitle: suggestion?.title,
+      ? previous : { id: crypto.randomUUID(), undoId, text, suggestionId: suggestion?.id, suggestionTitle: suggestion?.title,
         planDay, proposalId: approved?.id, updatePlan, applyPlan, attachmentIds };
     retry.current = draft;
     setExpanded(true);
@@ -245,7 +253,7 @@ export default function ChiefChat({ onReview, discussion, planDiscussion, onClea
     setError('');
     setInput('');
     try {
-      const saved = await sendChiefMessage({ id: draft.id, text: draft.text, suggestionId: draft.suggestionId, planDay: draft.planDay,
+      const saved = await sendChiefMessage({ id: draft.id, undoId: draft.undoId, text: draft.text, suggestionId: draft.suggestionId, planDay: draft.planDay,
         proposalId: draft.proposalId, updatePlan: draft.updatePlan, applyPlan: draft.applyPlan, attachmentIds: draft.attachmentIds }, (fragment) => {
         setPreview((current) => current + fragment);
         followTranscript();
@@ -259,8 +267,12 @@ export default function ChiefChat({ onReview, discussion, planDiscussion, onClea
         window.dispatchEvent(new Event('review-change'));
       }
       setTurns((current) => current.some(({ id }) => saved.id === id) ? current : [...current, saved]);
+      if (undoId || saved.progress?.some(step => typeof step !== 'string' && step.calendarWrite && !saved.undoable)) {
+        setHistoryVersion(value => value + 1);
+      }
       retry.current = undefined;
       setAttachments([]);
+      if (saved.progress?.some(step => typeof step !== 'string' && step.calendarWrite)) onPlanUpdated();
       if ((draft.updatePlan || draft.applyPlan) && draft.planDay) onPlanUpdated(draft.planDay);
       if (!draft.planDay) onClearDiscussion();
     } catch (failure) {
@@ -299,11 +311,17 @@ export default function ChiefChat({ onReview, discussion, planDiscussion, onClea
           {turns.map((turn) => <article key={turn.id} className="chief-chat-turn">
             <div className="chief-chat-question">
               {turn.suggestionTitle && <small>{turn.suggestionTitle}</small>}
+              {messageFiles(turn.attachments)}
               {turn.question}
             </div>
             <div className="chief-chat-answer">
               {!!turn.progress?.length && <ChiefProgress stages={turn.progress} />}
               <Markdown text={turn.answer} />
+              {turn.undoable && <button type="button" className="ghost chief-chat-plan-action"
+                disabled={blocked || !!input.trim() || attachments.length > 0}
+                onClick={() => void send('undo', turn.id)}>
+                <Undo2 size={14} aria-hidden="true" /> 撤销这次操作
+              </button>}
               {turn.proposal && <ProposalCard proposal={turn.proposal} />}
               {proposal?.id === turn.id && !pending && <>
                 <small className="chief-proposal-note">{proposal.partial ? '只调整上方列出的日程，其余安排保持不变。' : '确认后将替换当天尚未开始的幕僚长安排，并覆盖冲突日程。留白不写入日历。'}</small>
@@ -327,7 +345,7 @@ export default function ChiefChat({ onReview, discussion, planDiscussion, onClea
             }}>跳过</button>
           </article>}
           {pending && <article className="chief-chat-turn">
-            <div className="chief-chat-question">{pending.text.replace(/^【复盘回应 [^】]+】/,'')}</div>
+            <div className="chief-chat-question">{messageFiles(attachments)}{pending.text.replace(/^【复盘回应 [^】]+】/,'')}</div>
             <div className="chief-chat-answer">
               <ChiefProgress stages={stages} active writing={!!preview} />
               {preview && <Markdown text={preview} />}
@@ -352,13 +370,13 @@ export default function ChiefChat({ onReview, discussion, planDiscussion, onClea
           <button type="button" className="ghost" aria-label={planDiscussion ? '取消规划改稿' : '移除建议引用'} disabled={!!pending}
             onClick={onClearDiscussion}><X size={14} /></button>
         </div>}
-        {!!attachments.length && <div className="chat-document-attachments chief-chat-attachments">
+        {!pending && !!attachments.length && <div className="chat-document-attachments chief-chat-attachments">
           {attachments.map((file) => <ChatAttachment key={file.id} file={file}
             status={file.status === 'ready' ? undefined : file.status === 'failed' ? '解析失败' : '正在解析'}
             onOpen={() => void openAttachment(file)}
             onRemove={pending ? undefined : () => setAttachments((current) => current.filter(({ id }) => id !== file.id))} />)}
         </div>}
-        <input type="file" ref={fileInput} hidden multiple onChange={(event) => {
+        <input type="file" accept={LIBRARY_FILE_ACCEPT} ref={fileInput} hidden multiple onChange={(event) => {
           void attach(Array.from(event.currentTarget.files ?? []));
           event.currentTarget.value = '';
         }} />

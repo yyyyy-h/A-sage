@@ -23,7 +23,7 @@ public class ChiefOfStaffChatController {
     }
 
     public record Message(@NotNull UUID id, @NotBlank @Size(max = 4000) String text,
-                          UUID suggestionId, @NotNull LocalDate today, LocalDate planDay, @Size(max = 80) String zone, boolean updatePlan, boolean applyPlan, UUID proposalId,
+                          UUID suggestionId, @NotNull LocalDate today, LocalDate planDay, @Size(max = 80) String zone, boolean updatePlan, boolean applyPlan, UUID proposalId, UUID undoId,
                           @Size(max = 6) List<@NotNull UUID> attachmentIds) {}
 
     @GetMapping
@@ -33,7 +33,7 @@ public class ChiefOfStaffChatController {
 
     @PostMapping(produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter send(@Valid @RequestBody Message input) {
-        return chat.stream(TenantContext.require(), input.id(), input.text(), input.suggestionId(), input.today(), input.planDay(), input.zone(), input.updatePlan(), input.applyPlan(), input.proposalId(),
+        return chat.stream(TenantContext.require(), input.id(), input.text(), input.suggestionId(), input.today(), input.planDay(), input.zone(), input.updatePlan(), input.applyPlan(), input.proposalId(), input.undoId(),
                 input.attachmentIds() == null ? List.of() : input.attachmentIds());
     }
 }

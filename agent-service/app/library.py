@@ -53,8 +53,7 @@ def _ocr(image) -> str:
         return ""
 
 
-def _office_to_pdf(data: bytes, mime: str) -> bytes:
-    extension, marker = _office_types[mime]
+def _validate_office(data: bytes, marker: str | None):
     if marker:
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -65,6 +64,58 @@ def _office_to_pdf(data: bytes, mime: str) -> bytes:
             raise ValueError("Invalid Office package") from error
     elif not data.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
         raise ValueError("Invalid Office document")
+
+
+_excel_types = {
+    "application/vnd.ms-excel": None,
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xl/workbook.xml",
+}
+
+
+def _excel_pages(data: bytes, mime: str) -> list[str]:
+    from python_calamine import CalamineError, SheetTypeEnum, SheetVisibleEnum, load_workbook
+
+    _validate_office(data, _excel_types[mime])
+    pages = []
+    try:
+        with load_workbook(io.BytesIO(data)) as book:
+            for index, meta in enumerate(book.sheets_metadata):
+                if meta.visible != SheetVisibleEnum.Visible or meta.typ != SheetTypeEnum.WorkSheet:
+                    continue
+                sheet = book.get_sheet_by_index(index)
+                if sheet.start is None:
+                    continue
+                if sheet.width * (sheet.end[0] + 1) > 2_000_000:
+                    raise ValueError("Oversized worksheet")
+                header = f"工作表：{meta.name}（起始列 {sheet.start[1] + 1}）\n"
+                page = header
+                for number, row in enumerate(sheet.iter_rows(), 1):
+                    cells = "\t".join(" ".join(str(value).split()) for value in row).rstrip()
+                    if not cells:
+                        continue
+                    line = f"{number}\t{cells}\n"
+                    # Keep rows together within the chief chat's 2400-character page window.
+                    while line:
+                        if len(page) + len(line) > 2400 and page != header:
+                            pages.append(page)
+                            page = header
+                        if len(pages) >= MAX_PAGES or len(header) >= 2400:
+                            raise ValueError("Workbook page limit exceeded")
+                        room = 2400 - len(page)
+                        page += line[:room]
+                        line = line[room:]
+                if page != header:
+                    pages.append(page)
+    except CalamineError as error:
+        raise ValueError("Cannot read workbook") from error
+    if not pages:
+        raise ValueError("No visible worksheet data")
+    return pages
+
+
+def _office_to_pdf(data: bytes, mime: str) -> bytes:
+    extension, marker = _office_types[mime]
+    _validate_office(data, marker)
     with tempfile.TemporaryDirectory(prefix="sage-library-") as directory:
         root = Path(directory)
         original = root / ("source" + extension)
@@ -136,6 +187,8 @@ def parse_file(data: bytes, mime: str) -> dict:
         if "\0" in text or not text.strip() or len(text) > MAX_PAGES * 5000:
             raise ValueError("Invalid or oversized text")
         pages = [text[i:i + 5000] for i in range(0, len(text), 5000)]
+    elif mime in _excel_types:
+        pages = _excel_pages(data, mime)
     elif mime.startswith("image/"):
         pages = [_ocr(_image(data))]
         warning = "图片可发给模型查看，未提取到可搜索的文字" if not pages[0] else None

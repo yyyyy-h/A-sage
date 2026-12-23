@@ -7,7 +7,7 @@ import {
   uploadLibraryFile, type LibraryFile, type LibraryFolder, type LibraryPage,
 } from '../api/client';
 
-export const LIBRARY_FILE_ACCEPT = '.pdf,.doc,.docx,.ppt,.pptx,.txt,.png,.jpg,.jpeg,.gif,.webp';
+export const LIBRARY_FILE_ACCEPT = '.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.png,.jpg,.jpeg,.gif,.webp';
 const statuses = { pending: '等待解析', processing: '正在解析', ready: '可用', failed: '解析失败' };
 const errorText = (cause: unknown) => cause instanceof Error ? cause.message : '操作失败，请重试';
 
@@ -338,7 +338,7 @@ export default function LibraryView({ id, page, folder, onSelect, onLogout }: {
         <h1>个人知识库</h1>
         <div className="collection-inline">
           <button type="button" className="primary collection-action" disabled={busy} onClick={() => upload.current?.click()}
-            title="PDF、Word、PPT、TXT 和图片，单个文件最大 25 MB">
+            title="PDF、Word、PPT、Excel、TXT 和图片，单个文件最大 25 MB">
             <Upload size={15} aria-hidden="true" />{busy ? '正在上传…' : '上传文件'}
           </button>
           {onLogout && <button type="button" className="ghost" onClick={onLogout}>退出登录</button>}

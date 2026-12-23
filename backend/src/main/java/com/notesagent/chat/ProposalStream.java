@@ -62,14 +62,26 @@ final class ProposalStream {
         publish(pending.length());
     }
 
-    record Candidate(LocalDate day, ChiefDayPlans.Contents contents, java.util.List<SchedulePatch.Edit> changes) {}
+    record Candidate(LocalDate day, ChiefDayPlans.Contents contents, java.util.List<SchedulePatch.Edit> changes, java.util.List<CalendarInsert> createEvents, WorkspaceAction tool) {}
 
     Candidate parse(ObjectMapper mapper) throws IOException {
         String raw = pending.toString().strip();
         if (!raw.endsWith(END)) throw new IllegalArgumentException();
         var candidate = mapper.readerFor(Candidate.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                 .<Candidate>readValue(raw.substring(0, raw.length() - END.length()));
-        if (candidate == null || candidate.day() == null) throw new IllegalArgumentException();
+        if (candidate == null) throw new IllegalArgumentException();
+        if (candidate.tool() != null) {
+            if (candidate.createEvents() != null || candidate.day() != null || candidate.changes() != null || candidate.contents() != null)
+                throw new IllegalArgumentException();
+            candidate.tool().validate();
+            return candidate;
+        }
+        if (candidate.createEvents() != null) {
+            if (candidate.day() != null || candidate.changes() != null || candidate.contents() != null)
+                throw new IllegalArgumentException();
+            return candidate;
+        }
+        if (candidate.day() == null) throw new IllegalArgumentException();
         if (candidate.changes() != null) {
             if (candidate.contents() != null) throw new IllegalArgumentException();
             return candidate;
@@ -83,6 +95,6 @@ final class ProposalStream {
             task |= "task".equals(block.kind());
         }
         if (!task) throw new IllegalArgumentException();
-        return new Candidate(candidate.day(), contents, null);
+        return new Candidate(candidate.day(), contents, null, null, null);
     }
 }

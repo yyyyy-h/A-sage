@@ -18,6 +18,8 @@ public class LibraryFiles {
     public static final int MAX_BYTES = 25 * 1024 * 1024;
     private static final Map<String, String> TYPES = Map.ofEntries(
             Map.entry("txt", "text/plain"), Map.entry("pdf", "application/pdf"),
+            Map.entry("xls", "application/vnd.ms-excel"),
+            Map.entry("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             Map.entry("doc", "application/msword"),
             Map.entry("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
             Map.entry("ppt", "application/vnd.ms-powerpoint"),
@@ -48,7 +50,7 @@ public class LibraryFiles {
         String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
         String mime = TYPES.get(extension);
         if (name.lastIndexOf('.') <= 0 || name.length() > 240 || mime == null) {
-            throw new ApiException(400, "LIBRARY_FILE_TYPE", "请选择 PDF、Word、PPT、TXT 或常见格式的图片");
+            throw new ApiException(400, "LIBRARY_FILE_TYPE", "请选择 PDF、Word、PPT、Excel、TXT 或常见格式的图片");
         }
         if (bytes.length == 0 || bytes.length > MAX_BYTES) {
             throw new ApiException(400, "LIBRARY_FILE_SIZE", "文件需大于 0 字节且不超过 25 MB");

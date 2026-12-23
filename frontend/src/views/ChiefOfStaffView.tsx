@@ -211,6 +211,10 @@ export default function ChiefOfStaffView({ onOpenBoard, onOpenNote }: {
         onClearDiscussion={() => { setDiscussion(null); setPlanDiscussion(null); }}
         onPlanUpdated={(day) => {
           refreshBrief();
+          if (!day) {
+            setPlanVersions(versions => Object.fromEntries(days.map(({ day }) => [day, (versions[day] ?? 0) + 1])));
+            return;
+          }
           setSelectedDay(day);
           setPlanVersions((versions) => ({ ...versions, [day]: (versions[day] ?? 0) + 1 }));
         }} />
