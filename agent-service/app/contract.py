@@ -187,6 +187,7 @@ class DeclaredTerm(BaseModel):
 
 
 class Proposal(BaseModel):
+    model_config = {"extra": "forbid"}
     explanation: str = Field(min_length=20, max_length=4000)
     new_terms: list[DeclaredTerm] = Field(default_factory=list, max_length=2)
 

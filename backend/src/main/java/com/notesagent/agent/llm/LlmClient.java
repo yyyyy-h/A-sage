@@ -9,6 +9,12 @@ package com.notesagent.agent.llm;
  */
 public interface LlmClient {
 
+    interface ContextStream extends java.util.function.Consumer<String> {
+        default String readCapability() { return null; }
+        default void reading(String action) {}
+        void context(int inputTokens, int window, int omitted, java.util.Map<String, Integer> sources);
+    }
+
     /** 一次调用结果（文本 + 用量，用于成本追踪）。 */
     record Completion(String text, int tokensIn, int tokensOut, String model) {
     }

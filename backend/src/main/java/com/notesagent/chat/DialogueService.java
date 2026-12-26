@@ -16,7 +16,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.api.ApiException;
 import com.notesagent.tenant.TenantContext;
 import com.notesagent.agent.llm.NodeReplyStream;
-import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -50,6 +49,7 @@ public class DialogueService {
     private final ObjectMapper mapper;
     private final RestClient client;
     private final boolean enabled;
+    private final WorkspaceReads reads;
     private final StudyDataAccess studyData;
     private final SessionRepository sessions;
     private final AskService studyAnswers;
@@ -62,13 +62,14 @@ public class DialogueService {
     public DialogueService(LearningPreferences.Store preferences, LearningPreferenceEvidence learningEvidence,
                            ConversationRepository conversations, ObjectMapper mapper, StudyDataAccess studyData,
                            SessionRepository sessions, AskService studyAnswers, UserMemory userMemory, LibraryAccess library,
-                           AccountModelKeys accountKeys, DialogueProfileJobs profileJobs,
+                           AccountModelKeys accountKeys, DialogueProfileJobs profileJobs, WorkspaceReads reads,
                            @Value("${agent.enabled:false}") boolean enabled,
                            @Value("${agent.base-url}") String baseUrl,
                            @Value("${agent.timeout-seconds:60}") int timeout,
                            @Value("${TEACHING_SCENE_TOKEN:}") String token) {
         this.accountKeys = accountKeys;
         this.profileJobs = profileJobs;
+        this.reads = reads;
         this.preferences = preferences;
         this.learningEvidence = learningEvidence;
         this.conversations = conversations;
@@ -101,32 +102,14 @@ public class DialogueService {
 
     public SseEmitter stream(UUID conversation, UUID session, String text, String timeZone, NodeModel nodeModel) {
         UUID owner = TenantContext.require();
-        var emitter = new SseEmitter(0L);
-        Thread.startVirtualThread(() -> {
-            try {
-                send(emitter, "ready", Map.of());
-                var reply = respond(owner, conversation, session, text, timeZone,
-                        stage -> send(emitter, "stage", stage), null, mapper.valueToTree(nodeModel),
-                        new NodeReplyStream.LivePreview(textDelta -> send(emitter, textDelta == null ? "preview-reset" : "delta",
-                                textDelta == null ? Map.of() : textDelta), fragment -> send(emitter, "reasoning", fragment)));
-                send(emitter, "done", reply);
-            } catch (ApiException error) {
-                send(emitter, "error", Map.of("code", error.code(), "message", error.getMessage(), "status", error.status()));
-            } catch (RuntimeException error) {
-                send(emitter, "error", Map.of("code", "DIALOGUE_UNAVAILABLE", "message", unavailable().getMessage()));
-            } finally {
-                emitter.complete();
-            }
+        return TurnHarness.start(owner, mapper, 0L, "DIALOGUE_UNAVAILABLE",
+                unavailable().getMessage(), () -> {}, emitter -> {
+            emitter.send("ready", Map.of());
+            var reply = respond(owner, conversation, session, text, timeZone,
+                    stage -> emitter.send("stage", stage), null, mapper.valueToTree(nodeModel),
+                    emitter.preview());
+            emitter.send("done", reply);
         });
-        return emitter;
-    }
-
-    private void send(SseEmitter emitter, String name, Object payload) {
-        try {
-            emitter.send(SseEmitter.event().name(name).data(mapper.writeValueAsString(payload)));
-        } catch (IOException | IllegalStateException ignored) {
-            // The reply can still finish and be saved if the browser disconnects.
-        }
     }
 
     Map<String, Object> respondToMessage(UUID owner, UUID conversation, UUID session, UUID message,
@@ -163,7 +146,7 @@ public class DialogueService {
                 messages = messages.subList(0, end + 1);
             }
         }
-        UUID sessionId = conversation == null ? requestedSession : conversations.studyState(owner, conversation)
+        UUID sessionId = requestedSession == null || conversation == null ? requestedSession : conversations.studyState(owner, conversation)
                 .map(ConversationRepository.StudyState::sessionId).orElse(null);
         if (requestedSession != null && !requestedSession.equals(sessionId)) {
             throw staleStudy();
@@ -171,7 +154,7 @@ public class DialogueService {
         var studySession = sessionId == null ? null : sessions.find(owner, sessionId).orElse(null);
         UUID currentTerm = studySession == null || !"active".equals(studySession.status())
                 ? null : studySession.currentTermId();
-        var lessonIds = lessonTerms(messages);
+        var lessonIds = sessionId == null ? List.<UUID>of() : lessonTerms(messages);
         UUID contextTerm = currentTerm != null ? currentTerm : lessonIds.stream().findFirst().orElse(null);
         var studyNode = contextTerm == null ? null
                 : studyAnswers.prepareNode(owner, conversation, contextTerm, currentTerm == null ? "discussion" : null);
@@ -190,10 +173,10 @@ public class DialogueService {
         body.put("timeZone", zone.getId());
         var today = java.time.LocalDate.now(zone);
         body.put("localDate", today.toString());
-        var relevantMemory = userMemory.relevant(owner, today, text + " " + messages.stream().filter(m -> "agent".equals(m.role())).reduce((a,b) -> b).map(m -> m.content().substring(0, Math.min(240, m.content().length()))).orElse(""));
-        userMemory.addNodeContext(body, relevantMemory);
-        body.put("personalNotesAvailable", userMemory.hasPersonalNotebooks(owner)
-                || !userMemory.confirmedRecent(owner, today).isEmpty());
+        boolean general = sessionId == null;
+        var lastAnswer = messages.stream().filter(m -> "agent".equals(m.role())).reduce((a,b) -> b)
+                .map(m -> m.content().substring(0, Math.min(240, m.content().length()))).orElse("");
+        userMemory.addConversationContext(body, owner, today, text + " " + lastAnswer, general);
         if (studyNode != null) {
             var facts = mapper.valueToTree(studyNode.facts());
             var node = (com.fasterxml.jackson.databind.node.ObjectNode) facts;
@@ -204,7 +187,7 @@ public class DialogueService {
                     && !"queued".equals(studyNode.facts().phase()) && !"unknown".equals(studyNode.facts().phase()));
             body.put("studyNode", node);
         }
-        preferences.addTo(owner, body);
+        if (!general) preferences.addTo(owner, body);
         List<ConversationRepository.Message> currentTopic = messages;
         UUID topic = conversation;
         UUID nodeScope = null;
@@ -259,6 +242,7 @@ public class DialogueService {
             recent.removeLast();
         }
         body.put("recent", recent);
+        if (general) userMemory.addSituation(body, owner, today, zone, sourceMessageId);
         var attachment = attachedFiles(currentTopic);
         if (!attachment.ids().isEmpty()) {
             body.put("libraryAttached", true);
@@ -266,14 +250,16 @@ public class DialogueService {
         }
         JsonNode response;
         var stages = new ArrayList<String>();
-        try (var grant = studyData.allowNotes(owner);
+        try (var context = general ? reads.dialogue(owner, zone, sourceMessageId) : null;
+             var grant = studyData.allowNotes(owner);
              var prerequisite = currentTerm == null ? null : studyData.allowPrerequisite(owner, currentTerm);
              var documents = library == null ? null : library.allow(owner, attachment.ids())) {
-            var request = client.post().uri(progress == null
-                            ? "/internal/teaching/dialogue" : "/internal/teaching/dialogue/stream")
+            String endpoint = general ? "/internal/dialogue" : "/internal/teaching/dialogue";
+            var request = client.post().uri(endpoint + (progress == null ? "" : "/stream"))
                     .header("X-Owner-Id", owner.toString())
                     .headers(headers -> accountKeys.forward(headers, owner))
                     .header(StudyDataController.CAPABILITY, grant.token());
+            if (context != null) request.header("X-Workspace-Read", context.key.toString());
             if (prerequisite != null) request.header("X-Prerequisite-Capability", prerequisite.token());
             if (documents != null) request.header(LibraryAccess.HEADER, documents.token());
             enqueueProfileAnalysis(owner, sourceMessageId, today);
@@ -316,7 +302,7 @@ public class DialogueService {
             }
             return Map.of("action", "workflow", "studyAction", action, "usage", usage);
         }
-        if ("study".equals(response.path("action").asText())) {
+        if (!general && "study".equals(response.path("action").asText())) {
             String goal = limit(response.path("goal").asText("").strip(), 200);
             if (!goal.isBlank()) {
                 var result = new LinkedHashMap<String, Object>();
@@ -375,7 +361,7 @@ public class DialogueService {
             })) {
                 throw ApiException.conflict("DIALOGUE_STATE_CHANGED", "对话状态已更新，请重试这条消息。");
             }
-            if (currentTerm == null) learningEvidence.record(owner, conversation, sourceMessageId, text,
+            if (!general && currentTerm == null) learningEvidence.record(owner, conversation, sourceMessageId, text,
                     LearningPreferenceEvidence.Signal.read(response.path("preferenceSignal")));
         } else if (currentTerm != null) {
             studyMeta.set(finishStudyAnswer(owner, null, null, text, response, studyNode, toolTrace));

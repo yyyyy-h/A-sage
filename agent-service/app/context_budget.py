@@ -5,7 +5,17 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-INPUT_BUDGET = 320_000
+WINDOW = 320_000
+OUTPUT_RESERVE = 16_000
+INPUT_BUDGET = WINDOW - OUTPUT_RESERVE
+# Order is the eviction order. Current instructions, decisions, tasks and calendar stay intact.
+OPTIONAL = ("recalled", "user_memory", "confirmedProfile", "notes", "recent_status", "recentStatus")
+SOURCES = {"situation": "situation", "user_memory": "profile", "userMemory": "profile", "confirmedProfile": "profile",
+           "recent_status": "status", "recentStatus": "status", "recalled": "recalled",
+           "recent": "history", "recentConversation": "history", "notes": "notes",
+           "tasks": "tasks", "calendar": "calendar", "attachments": "attachments",
+           "planningRules": "rules", "dailyReviews": "reviews", "profileSources": "evidence",
+           "library_results": "library"}
 
 
 @lru_cache(maxsize=1)
@@ -31,34 +41,80 @@ def turn_tokens(turn: dict) -> int:
 
 
 def prepare_input(system: str, context: dict) -> tuple[str, dict]:
-    if "recent" not in context:
-        user = _json(context)
-        return user, _breakdown(system, user, 0)
+    """Keep authoritative inputs intact. Optional layers share unused history capacity."""
+    key = "recentConversation" if "recentConversation" in context else "recent"
+    history = context.get(key, [])
+    fixed = dict(context)
+    if key in fixed:
+        fixed[key] = []
+    limit = INPUT_BUDGET - _count(system) - 64
+    fixed_cost = _count(_json(fixed))
+    omitted = {}
+    protected = min(max(limit // 3, 0), sum(turn_tokens(t) for t in history[-8:]))
+    for name in OPTIONAL:
+        items = fixed.get(name)
+        if not isinstance(items, list) or fixed_cost + protected <= limit:
+            continue
+        kept = len(items)
+        while kept and fixed_cost + protected > limit:
+            kept -= 1
+            fixed_cost -= turn_tokens(items[kept])
+        fixed[name] = items[:kept]
+        omitted[name] = len(items) - kept
+        fixed_cost = _count(_json(fixed))
+    if fixed_cost > limit:
+        raise ValueError("Required context exceeds input budget")
 
-    fixed = {**context, "recent": []}
-    available = INPUT_BUDGET - _count(system) - _count(_json(fixed)) - 64
     newest = []
-    history = context["recent"]
+    available = limit - fixed_cost
     for turn in reversed(history):
         cost = turn_tokens(turn)
         if cost > available:
             break
         available -= cost
         newest.append(turn)
-
-    kept = newest[::-1]
-    user = _json({**fixed, "recent": kept})
-    while kept and _count(system) + _count(user) + 64 > INPUT_BUDGET:
-        kept.pop(0)
-        user = _json({**fixed, "recent": kept})
-    usage = _breakdown(system, user, max(0, _count(user) - _count(_json(fixed))))
-    usage["history_truncated"] = len(kept) < len(history)
+    if key in fixed:
+        fixed[key] = newest[::-1]
+    user = _json(fixed)
+    while fixed.get(key) and _count(user) > limit:
+        fixed[key].pop(0)
+        user = _json(fixed)
+    usage = _breakdown(system, user, max(0, _count(user) - fixed_cost))
+    usage["history_truncated"] = len(fixed.get(key, [])) < len(history)
+    usage["sources"] = {label: len(fixed[k]) for k, label in SOURCES.items()
+                        if isinstance(fixed.get(k), list) and fixed[k]}
+    for k, field, label in (("note_search", "materials", "notes"), ("note_pages", "notes", "pages"),
+                            ("web_results", "results", "web"), ("related_profile_evidence", "groups", "graph")):
+        if isinstance(fixed.get(k), dict) and fixed[k].get(field):
+            usage["sources"][label] = len(fixed[k][field])
+    # The receipt can outlive a deleted source. Never copy private excerpts or titles.
+    usage["observations"] = [
+        {"date": str(item.get("observedOn", ""))[:10], "preliminary": bool(item.get("preliminary")),
+         "source": "笔记" if item.get("noteId") else "对话" if item.get("sourceType") == "dialogue" else "个人记录"}
+        for item in fixed.get("recent_status", []) if isinstance(item, dict)
+    ]
+    usage["omitted"] = sum(omitted.values()) + len(history) - len(fixed.get(key, []))
     return user, usage
+
+
+def prepare_gateway_input(system: str, raw: str, *, workspace: bool) -> tuple[str, dict | None]:
+    # Free text (including quoted JSON in permission checks) must remain byte-for-byte intact.
+    if workspace and raw.lstrip().startswith("{"):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and all(isinstance(data.get(k), list) for k in
+                                          ("confirmedProfile", "calendar", "tasks", "notes")):
+            return prepare_input(system, data)
+    if _count(system) + _count(raw) + 64 > INPUT_BUDGET:
+        raise ValueError("Required context exceeds input budget")
+    return raw, None
 
 
 def _breakdown(system: str, user: str, history_tokens: int) -> dict:
     return {
-        "budget": INPUT_BUDGET,
+        "budget": INPUT_BUDGET, "window": WINDOW, "output_reserve": OUTPUT_RESERVE,
         "history_tokens": history_tokens,
         "system_tokens": _count(system),
         "context_tokens": max(0, _count(user) - history_tokens),

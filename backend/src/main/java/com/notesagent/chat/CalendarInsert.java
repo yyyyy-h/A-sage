@@ -29,11 +29,12 @@ record CalendarInsert(String title, String description, LocalDateTime startsAt, 
                     """, Boolean.class, e.title.strip(), e.startsAt, e.endsAt, owner, e.endsAt, e.startsAt);
             boolean duplicate = overlaps.contains(true);
             if (!duplicate) {
-                sql.update("""
+                int written = sql.update("""
                         insert into app.workspace_events(id,owner_id,title,description,starts_at,ends_at,all_day)
                         values (?,?,?,?,?,?,false)
                         """, UUID.randomUUID(), owner, e.title.strip(), e.description == null ? "" : e.description,
                         e.startsAt, e.endsAt);
+                if (written != 1) throw new IllegalStateException("Unexpected calendar insert count");
                 added++;
             }
             lines.append("\n- ").append(e.startsAt.toLocalDate()).append(" ").append(e.startsAt.toLocalTime())

@@ -62,14 +62,21 @@ final class ProposalStream {
         publish(pending.length());
     }
 
-    record Candidate(LocalDate day, ChiefDayPlans.Contents contents, java.util.List<SchedulePatch.Edit> changes, java.util.List<CalendarInsert> createEvents, WorkspaceAction tool) {}
+    record Candidate(LocalDate day, ChiefDayPlans.Contents contents, java.util.List<SchedulePatch.Edit> changes, java.util.List<CalendarInsert> createEvents, WorkspaceAction tool, java.util.List<WorkspaceAction> tools, WorkspaceWrite.Intent intent) {}
 
     Candidate parse(ObjectMapper mapper) throws IOException {
         String raw = pending.toString().strip();
         if (!raw.endsWith(END)) throw new IllegalArgumentException();
-        var candidate = mapper.readerFor(Candidate.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+        var candidate = mapper.readerFor(Candidate.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+                        DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
                 .<Candidate>readValue(raw.substring(0, raw.length() - END.length()));
         if (candidate == null) throw new IllegalArgumentException();
+        if (candidate.tools() != null) {
+            if (candidate.tool() != null || candidate.createEvents() != null || candidate.day() != null
+                    || candidate.contents() != null || candidate.changes() != null) throw new IllegalArgumentException();
+            WorkspaceCommand.validateBatch(candidate.tools());
+            return candidate;
+        }
         if (candidate.tool() != null) {
             if (candidate.createEvents() != null || candidate.day() != null || candidate.changes() != null || candidate.contents() != null)
                 throw new IllegalArgumentException();
@@ -95,6 +102,6 @@ final class ProposalStream {
             task |= "task".equals(block.kind());
         }
         if (!task) throw new IllegalArgumentException();
-        return new Candidate(candidate.day(), contents, null, null, null);
+        return new Candidate(candidate.day(), contents, null, null, null, null, null);
     }
 }

@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 public final class NodeReplyStream {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Pattern TOOL_RESULT = Pattern.compile(
-            "(web_search|search_notes|read_notes|search_library|read_library|lookup_prerequisite)"
+            "(web_search|search_notes|read_notes|search_library|read_library|search_context|lookup_prerequisite)"
                     + ":(ok|empty|timeout|error):[0-9]{1,5}");
 
     public record LivePreview(Consumer<String> answer, Consumer<String> reasoning) implements Consumer<String> {
@@ -38,7 +38,7 @@ public final class NodeReplyStream {
                 switch (stage) {
                     case "planner", "profile_recall", "node", "compression", "web_search", "search_notes", "read_notes",
                             "search_library", "read_library",
-                            "lookup_prerequisite" -> progress.accept(stage);
+                            "search_context", "lookup_prerequisite" -> progress.accept(stage);
                     default -> {
                         if (TOOL_RESULT.matcher(stage).matches() || stage.matches("context:[0-9]{1,5}:[0-9]{1,5}")
                                 || stage.matches("approach:.{1,180}")) progress.accept(stage);

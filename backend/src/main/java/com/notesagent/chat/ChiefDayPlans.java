@@ -88,7 +88,7 @@ public class ChiefDayPlans {
         LocalDateTime now = requireDay(day, zone);
         var current = get(owner, day, zone);
         var earlier = db.readInTenant(owner, sql -> read(sql, owner, day.minusDays(1)));
-        var context = chief.context(owner, now.toLocalDate(), chief.authorizedNotes(owner));
+        var context = chief.context(owner, now.toLocalDate(), chief.authorizedNotes(owner), instruction == null ? "" : instruction);
         chief.addPlanningMemory(context, owner, now.toLocalDate(), zone);
         chief.addBrief(context, owner, now);
         context.put("targetDay", day);
@@ -100,7 +100,7 @@ public class ChiefDayPlans {
         context.put("instruction", instruction);
         if (!attachments.isEmpty()) context.put("attachments", attachments);
         context.put("recentConversation", db.readInTenant(owner, sql -> sql.queryForList("""
-                select question, left(answer, 1200) as answer from app.chief_of_staff_turns
+                select question, left(answer, 1200) as answer from app.chief_memory_evidence
                 where owner_id=? order by created_at desc, id desc limit 12
                 """, owner)).reversed());
 

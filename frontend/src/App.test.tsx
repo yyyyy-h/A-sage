@@ -135,7 +135,7 @@ describe('App（聊天式）', () => {
     ]);
     render(<App initialSession />);
     await waitFor(() => expect(screen.getByRole('button', { name: '对话选项' })).toBeEnabled());
-    const composer = screen.getByRole('textbox', { name: '学习消息' });
+    const composer = screen.getByRole('textbox', { name: '消息输入' });
     expect(fireEvent.paste(composer, { clipboardData: { files: [], getData: () => '请总结' } })).toBe(true);
     fireEvent.change(composer, { target: { value: '请总结' } });
     const pasted = new File(['fixture'], file.name, { type: file.mime });
@@ -256,7 +256,7 @@ describe('App（聊天式）', () => {
     ]);
     const app = render(<App initialSession />);
     await screen.findByRole('heading', { name: '讨论' });
-    const composer = screen.getByRole('textbox', { name: '学习消息' });
+    const composer = screen.getByRole('textbox', { name: '消息输入' });
     await waitFor(() => expect(composer).toBeEnabled());
     fireEvent.change(composer, { target: { value: '还没有发送的草稿' } });
     fireEvent.click(screen.getByRole('button', { name: '收起对话边栏' }));
@@ -362,7 +362,7 @@ describe('App（聊天式）', () => {
   it('没有本地令牌时通过 Cookie 恢复登录', async () => {
     const calls = mockFetch([['GET', '/api/auth/me', { username: 'demo' }]]);
     render(<App />);
-    expect(await screen.findByText('你想学点什么？')).toBeInTheDocument();
+    expect(await screen.findByText('今天想聊点什么？')).toBeInTheDocument();
     expect(new Headers(calls.mock.calls[0][1]?.headers).get('X-Notes-Session')).toBe('cookie');
     expect(localStorage.getItem('notes-agent.token')).toBeNull();
   });
@@ -375,7 +375,7 @@ describe('App（聊天式）', () => {
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'pass-1234' } });
     fireEvent.click(screen.getByRole('button', { name: '登录' }));
 
-    expect(await screen.findByText('你想学点什么？')).toBeInTheDocument();
+    expect(await screen.findByText('今天想聊点什么？')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '发送' })).toBeInTheDocument();
   });
 
@@ -399,8 +399,8 @@ describe('App（聊天式）', () => {
     ]);
     render(<App initialSession />);
     await screen.findByRole('heading', { name: '并发可见性' });
-    await waitFor(() => expect(screen.queryByText('正在恢复学习对话…')).toBeNull());
-    fireEvent.change(screen.getByRole('textbox', { name: '学习消息' }), { target: { value: '我想系统学可见性' } });
+    await waitFor(() => expect(screen.queryByText('正在恢复对话…')).toBeNull());
+    fireEvent.change(screen.getByRole('textbox', { name: '消息输入' }), { target: { value: '我想系统学可见性' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(await screen.findByText(/为了学会「可见性」/)).toBeInTheDocument();
     const proposal = fetchMock.mock.calls.find(([url]) => url === '/api/goals/propose');
@@ -527,14 +527,15 @@ describe('App（聊天式）', () => {
           context: { budget: 320000, system_tokens: 600, context_tokens: 900, history_tokens: 500,
             tool_call: { tool: 'web_search', elapsedMs: 450, status: 'ok', resultCount: 1 } } },
         { role: 'node', status: 'ok', tokens_in: 4000, tokens_out: 200, cached_tokens: 2000, elapsed_ms: 2300,
-          context: { budget: 320000, system_tokens: 600, context_tokens: 900, history_tokens: 2500 } },
+          context: { budget: 320000, system_tokens: 600, context_tokens: 900, history_tokens: 2500,
+            sources: { status: 1, history: 5 }, observations: [{ source: '对话', date: '2026-12-23', preliminary: true }] } },
       ] });
       stream.close();
     };
     render(<App initialSession />);
     await screen.findByRole('heading', { name: '讨论' });
-    await waitFor(() => expect(screen.queryByText('正在恢复学习对话…')).toBeNull());
-    const box = await screen.findByRole('textbox', { name: '学习消息' });
+    await waitFor(() => expect(screen.queryByText('正在恢复对话…')).toBeNull());
+    const box = await screen.findByRole('textbox', { name: '消息输入' });
     const send = screen.getByRole('button', { name: '发送' });
     fireEvent.change(box, { target: { value: '怎么判断我是在调整计划还是逃避？' } });
     await waitFor(() => expect(send).toBeEnabled());
@@ -574,6 +575,8 @@ describe('App（聊天式）', () => {
     expect(screen.queryByText('先看休息后')).toBeNull();
     expect(screen.getByRole('link', { name: '公开资料' })).toHaveAttribute('href', 'https://example.org/article');
     expect(screen.queryByText('无效来源')).toBeNull();
+    fireEvent.click(screen.getByText('本轮上下文'));
+    expect(screen.getByText('近期状态 · 2026-12-23 · 对话 · 待确认')).toBeVisible();
     fireEvent.click(screen.getByText('已完成处理 · 5.4 秒'));
     expect(screen.getByText('先核对公开资料，再给出判断条件。')).toBeVisible();
     expect(screen.getByText('理解问题与判断检索需求').nextElementSibling).toHaveTextContent('1.4 秒');
@@ -663,17 +666,17 @@ describe('App（聊天式）', () => {
     ]);
     render(<App initialSession />);
     await screen.findByRole('heading', { name: '可见性学习' });
-    await waitFor(() => expect(screen.queryByText('正在恢复学习对话…')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('正在恢复对话…')).toBeNull());
     if (manual) {
       fireEvent.click(screen.getByRole('button', { name: '对话选项' }));
       fireEvent.click(screen.getByRole('button', { name: '开启学习规划' }));
     }
-    fireEvent.change(screen.getByRole('textbox', { name: '学习消息' }), { target: { value: '可见性' } });
+    fireEvent.change(screen.getByRole('textbox', { name: '消息输入' }), { target: { value: '可见性' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await screen.findByText('正在规划学习路径');
     await waitFor(() => expect(submitted).toBe(true));
     fireEvent.click(screen.getByRole('button', { name: '另一个话题' }));
-    await screen.findByText('你想学点什么？');
+    await screen.findByText('今天想聊点什么？');
     fireEvent.click(screen.getByRole('button', { name: '可见性学习' }));
     expect(await screen.findByText('正在规划学习路径')).toBeInTheDocument();
     expect(screen.getByRole('timer')).toHaveTextContent('5 秒');
@@ -712,7 +715,7 @@ describe('App（聊天式）', () => {
     fireEvent.click(screen.getByRole('switch', { name: '思考模式' }));
     expect(screen.getByRole('slider', { name: '温度' })).toHaveValue('0.7');
     fireEvent.keyDown(screen.getByRole('slider', { name: '温度' }), { key: 'Escape' });
-    fireEvent.change(screen.getByRole('textbox', { name: '学习消息' }), {
+    fireEvent.change(screen.getByRole('textbox', { name: '消息输入' }), {
       target: { value: '把这次学习整理成笔记，加一张思维导图' },
     });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -764,11 +767,11 @@ describe('App（聊天式）', () => {
     ]);
     render(<App initialSession />);
     await screen.findByText('用 Trace 定位请求耗时。');
-    fireEvent.change(screen.getByRole('textbox', { name: '学习消息' }), { target: { value: '整理成笔记' } });
+    fireEvent.change(screen.getByRole('textbox', { name: '消息输入' }), { target: { value: '整理成笔记' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(submitted).toBe(true));
     fireEvent.click(screen.getByRole('button', { name: '另一个话题' }));
-    await screen.findByText('你想学点什么？');
+    await screen.findByText('今天想聊点什么？');
     fireEvent.click(screen.getByRole('button', { name: 'Trace 讨论' }));
     const restoredStatus = await screen.findByText('正在整理笔记和思维导图');
     expect(restoredStatus.closest('.msg-agent')).toContainElement(screen.getByText('组织回答'));
@@ -926,7 +929,8 @@ describe('App（聊天式）', () => {
     const suggestion = { id: 'suggest-1', title: '提前彩排', reason: '下周需要做演示。',
       noteId: 'n1', noteTitle: '本周笔记', evidence: '还没有做过彩排。' };
     const turn = { attachments: [{ id: 'attached', name: '安排.png' }], id: 't1', question: '我今天应该怎么安排？', answer: '先留出二十分钟彩排。',
-      suggestionTitle: suggestion.title, createdAt: '2026-12-09T00:00:00Z', progress: ['整理对话上下文', { text: '组织回复', detail: '已载入 2 篇笔记', elapsedMs: 350 }] };
+      suggestionTitle: suggestion.title, createdAt: '2026-12-09T00:00:00Z', progress: ['整理对话上下文', { text: '组织回复', detail: '已载入 2 篇笔记', elapsedMs: 350 },
+        { text: '本轮上下文', detail: '长期画像 3 条 · 近期状态 1 条', elapsedMs: 0 }] };
     let sent = false;
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const push = (event: string, data: object) =>
@@ -978,6 +982,8 @@ describe('App（聊天式）', () => {
     fireEvent.click(screen.getByRole('button', { name: '展开对话' }));
     expect(await screen.findByText(turn.answer)).toBeVisible();
     expect(await screen.findByAltText('安排.png')).toBeVisible();
+    fireEvent.click(screen.getByText('本轮上下文'));
+    expect(screen.getByText('长期画像 3 条 · 近期状态 1 条')).toBeVisible();
     const progress = screen.getByText('已完成处理').closest('details')!;
     expect(progress).not.toHaveAttribute('open');
     fireEvent.click(within(progress).getByText('已完成处理'));

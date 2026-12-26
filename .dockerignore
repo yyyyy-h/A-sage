@@ -13,3 +13,4 @@
 backend/target
 backups
 docs
+backend/src/main/resources/static

@@ -1,6 +1,7 @@
 package com.notesagent.api;
 
 import com.notesagent.chat.UserMemory;
+import com.notesagent.chat.RecentSituation;
 import com.notesagent.tenant.TenantContext;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -22,8 +23,21 @@ public class UserMemoryController {
     public record NoteAccess(Boolean enabled) {}
     private final UserMemory memory;
 
-    public UserMemoryController(UserMemory memory) {
+    private final RecentSituation situation;
+
+    public UserMemoryController(UserMemory memory, RecentSituation situation) {
+        this.situation = situation;
         this.memory = memory;
+    }
+
+    @PostMapping("/situation")
+    public RecentSituation.View situation(@RequestParam String zone, @RequestParam(defaultValue = "false") boolean refresh) {
+        try {
+            var timeZone = java.time.ZoneId.of(zone);
+            return situation.read(TenantContext.require(), LocalDate.now(timeZone), timeZone, null, refresh);
+        } catch (java.time.DateTimeException invalidZone) {
+            throw new ApiException(400, "INVALID_TIME_ZONE", "无法识别当前时区");
+        }
     }
 
     @GetMapping

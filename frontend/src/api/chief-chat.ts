@@ -13,6 +13,7 @@ export type ChiefProposal = { day: string } & (
 );
 export type ChiefTurn = {
   undoable?: boolean;
+  pending?: boolean;
   proposal?: ChiefProposal | null;
   attachments?: { id: string; name: string }[];
   id: string; question: string; answer: string; suggestionTitle: string | null; createdAt: string; progress?: (ChiefStep | string)[];

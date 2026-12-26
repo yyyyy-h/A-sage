@@ -1,5 +1,7 @@
 package com.notesagent.notes;
 
+import com.notesagent.chat.MemoryWriter;
+
 import com.notesagent.api.ApiException;
 import com.notesagent.auth.AccountModelKeys;
 import java.time.Duration;
@@ -17,7 +19,7 @@ import org.springframework.web.client.RestClient;
 @ConditionalOnProperty(name = "agent.enabled", havingValue = "true")
 public class NoteMemoryWorker {
     private static final Logger log = LoggerFactory.getLogger(NoteMemoryWorker.class);
-    private record Result(List<NoteMemoryJobs.Signal> entries) {}
+    private record Result(List<MemoryWriter.NoteSignal> entries) {}
     private final NoteMemoryJobs jobs;
     private final AccountModelKeys accountKeys;
     private final RestClient client;

@@ -9,11 +9,8 @@ import hashlib
 import json
 import time
 import uuid
-from functools import lru_cache
-from pathlib import Path
-from typing import Any
 
-from jsonschema import Draft202012Validator
+from pydantic import ValidationError
 
 from . import prompts
 from .contract import (
@@ -32,34 +29,10 @@ from .contract import (
     Trace,
     Usage,
 )
-from .provider import LlmProvider, LlmUnavailable
-
-SCHEMA_PATH = Path(__file__).resolve().parents[2] / "contracts" / "agent-v1.schema.json"
+from .model_output import extract_json
+from .provider import call_model, LlmProvider, LlmUnavailable
 
 MAX_REPAIR = 2
-
-
-@lru_cache(maxsize=1)
-def _schema_doc() -> dict[str, Any]:
-    return json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
-
-
-def _validator_for(name: str) -> Draft202012Validator:
-    doc = _schema_doc()
-    merged = {"$defs": doc["$defs"], **doc["$defs"][name]}
-    return Draft202012Validator(merged)
-
-
-@lru_cache(maxsize=4)
-def _cached_validator(name: str) -> Draft202012Validator:
-    return _validator_for(name)
-
-
-def validate_payload(name: str, payload: Any) -> list[str]:
-    """按共享 JSON Schema 校验 payload，返回错误列表（空 = 合法）。"""
-    validator = _cached_validator(name)
-    errors = sorted(validator.iter_errors(payload), key=lambda e: list(e.path))
-    return [f"{'/'.join(str(p) for p in err.path) or '<root>'}: {err.message}" for err in errors]
 
 
 def _format_facts(req: AgentRequest, *, include_materials: bool = True) -> str:
@@ -273,27 +246,13 @@ def build_user_prompt(req: AgentRequest) -> tuple[str, str]:
     return system, "\n".join(parts)
 
 
-def _extract_json(text: str, *, strict: bool = True) -> Any:
-    """模型可能包一层 ```json，这里容忍一下。"""
-    cleaned = text.strip()
-    if cleaned.startswith("```") and cleaned.endswith("```"):
-        cleaned = cleaned[3:-3].strip()
-        if cleaned[:4].lower() == "json":
-            cleaned = cleaned[4:].strip()
-    return json.loads(cleaned, strict=strict)
-
-
 def run(req: AgentRequest, provider: LlmProvider) -> AgentResponse:
     started = time.monotonic()
     system, user = build_user_prompt(req)
     context_hash = "sha256:" + hashlib.sha256(user.encode("utf-8")).hexdigest()[:16]
-    payload_name = {
-        "proposer": "proposal",
-        "judge": "judgement",
-        "plan": "plan_proposal",
-        "ask": "answer",
-        "audit": "audit_result",
-        "note": "note_result",
+    payload_type = {
+        "proposer": Proposal, "judge": Judgement, "plan": PlanProposal,
+        "ask": Answer, "audit": AuditResult, "note": NoteResult,
     }[req.role]
     prompt_version = {
         "proposer": prompts.PROPOSER_VERSION,
@@ -312,7 +271,7 @@ def run(req: AgentRequest, provider: LlmProvider) -> AgentResponse:
 
     for attempt in range(MAX_REPAIR + 1):
         try:
-            completion = provider.complete(system, prompt)
+            completion = call_model(provider, system, prompt)
         except LlmUnavailable as exc:
             return AgentResponse(
                 request_id=req.request_id,
@@ -328,7 +287,7 @@ def run(req: AgentRequest, provider: LlmProvider) -> AgentResponse:
                                          tokens_out=completion.tokens_out, cached_tokens=completion.cached_tokens))
 
         try:
-            raw = _extract_json(completion.text)
+            raw = extract_json(completion.text)
         except json.JSONDecodeError as exc:
             last_errors = [f"输出不是合法 JSON：{exc}"]
         else:
@@ -354,37 +313,26 @@ def run(req: AgentRequest, provider: LlmProvider) -> AgentResponse:
                         raw["node_correction"] = {**correction.model_dump(), "evidence": quote}
                 except ValueError:
                     pass
-            errors = validate_payload(payload_name, raw)
-            if not errors and req.role == "note" and req.facts.include_mind_map and not raw.get("mindMap"):
-                errors = ["必须提供 mindMap，含中心主题及至少两个有内容的分支"]
-            if not errors and req.role == "plan":
-                errors = [
-                    f"nodes[{i}].{field} 必须说明本次教学任务"
-                    for i, node in enumerate(raw["nodes"])
-                    for field in ("why", "focus", "nextUse")
-                    if not node.get(field, "").strip()
-                ]
-            if not errors:
-                if req.role == "ask":
-                    diagnosis = raw.get("learning_diagnosis")
+            try:
+                payload = payload_type.model_validate(raw, strict=True)
+                if isinstance(payload, NoteResult) and req.facts.include_mind_map and not payload.mindMap:
+                    raise ValueError("必须提供 mindMap，含中心主题及至少两个有内容的分支")
+            except ValidationError as exc:
+                last_errors = [f"{error['loc']}: {error['msg']}" for error in exc.errors(include_input=False)]
+            except ValueError as exc:
+                last_errors = [str(exc)]
+            else:
+                if isinstance(payload, Answer):
+                    diagnosis = payload.learning_diagnosis
                     learner_texts = [req.facts.question or "", *(
                         turn.text for turn in req.facts.recent_turns if turn.role == "you"
                     )]
-                    quote = diagnosis["evidence"].strip() if diagnosis else ""
+                    quote = diagnosis.evidence.strip() if diagnosis else ""
                     if len(quote) < 2 or not any(quote in text for text in learner_texts):
-                        raw.pop("learning_diagnosis", None)
-                        diagnosis = None
-                    if (req.facts.prerequisite_evidence is not None or not diagnosis
-                            or diagnosis["kind"] != "prerequisite_gap"):
-                        raw.pop("lookup_prerequisite", None)
-                payload = {
-                    "proposal": Proposal,
-                    "judgement": Judgement,
-                    "plan_proposal": PlanProposal,
-                    "answer": Answer,
-                    "audit_result": AuditResult,
-                    "note_result": NoteResult,
-                }[payload_name](**raw)
+                        payload.learning_diagnosis = None
+                    if (req.facts.prerequisite_evidence is not None or not payload.learning_diagnosis
+                            or payload.learning_diagnosis.kind != "prerequisite_gap"):
+                        payload.lookup_prerequisite = None
                 return AgentResponse(
                     request_id=req.request_id,
                     status="ok",
@@ -402,7 +350,6 @@ def run(req: AgentRequest, provider: LlmProvider) -> AgentResponse:
                         repair_attempts=attempt,
                     ),
                 )
-            last_errors = errors
 
         prompt = (
             prompt

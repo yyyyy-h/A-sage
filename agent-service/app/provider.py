@@ -149,3 +149,20 @@ class DeepSeekProvider:
             tokens_out=int(usage.get("completion_tokens", 0)),
             cached_tokens=usage.get("prompt_cache_hit_tokens", (usage.get("prompt_tokens_details") or {}).get("cached_tokens")),
         )
+
+
+def call_model(provider: LlmProvider, system: str, user: str, *,
+               images: tuple[str, ...] = (), on_delta: Callable[[str], None] | None = None,
+               on_reasoning: Callable[[str], None] | None = None) -> Completion:
+    """One model attempt. Only the output validator may request a repair."""
+    options = {"images": images} if images else {}
+    if on_delta is None:
+        return provider.complete(system, user, **options)
+    stream = getattr(provider, "stream_complete", None)
+    if stream is None:
+        result = provider.complete(system, user, **options)
+        on_delta(result.text)
+        return result
+    if on_reasoning is not None:
+        options["on_reasoning"] = on_reasoning
+    return stream(system, user, on_delta, **options)

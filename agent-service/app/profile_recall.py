@@ -1,6 +1,6 @@
 """Select relevant authorized observations when the available profile exceeds the node budget."""
 from .provider import DeepSeekProvider, LlmUnavailable
-from .service import _extract_json
+from .model_output import extract_json
 
 
 def select_profile(request, harness):
@@ -18,7 +18,7 @@ def select_profile(request, harness):
                                     for i, e in enumerate(batch)]}
 
         def parse(raw):
-            items = _extract_json(raw).get("matches")
+            items = extract_json(raw).get("matches")
             if not isinstance(items, list):
                 raise ValueError("Expected matches")
             selected = {}

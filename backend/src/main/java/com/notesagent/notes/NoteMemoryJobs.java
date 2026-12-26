@@ -1,7 +1,7 @@
 package com.notesagent.notes;
 
 import com.notesagent.tenant.TenantAwareJdbc;
-import java.time.LocalDate;
+import com.notesagent.chat.MemoryWriter;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -14,13 +14,13 @@ public class NoteMemoryJobs {
     public record Previous(UUID id, String topic, String content, String observedOn) {}
     public record Input(String title, String body, String bodyFormat, String noteDate, String savedDate,
                         List<Previous> previous) {}
-    public record Signal(String kind, String topic, String content, String evidence, LocalDate observedOn,
-                         LocalDate expiresOn, UUID supersedes) {}
-
     private final JdbcTemplate jdbc;
     private final TenantAwareJdbc tenant;
 
-    public NoteMemoryJobs(JdbcTemplate jdbc, TenantAwareJdbc tenant) {
+    private final MemoryWriter writer;
+
+    public NoteMemoryJobs(JdbcTemplate jdbc, TenantAwareJdbc tenant, MemoryWriter writer) {
+        this.writer = writer;
         this.jdbc = jdbc;
         this.tenant = tenant;
     }
@@ -53,7 +53,7 @@ public class NoteMemoryJobs {
                     job.owner(), job.note(), note.savedDate()))));
     }
 
-    public void complete(Job job, List<Signal> signals) {
+    public void complete(Job job, List<MemoryWriter.NoteSignal> signals) {
         tenant.inTenant(job.owner(), sql -> {
             // Lock in the same order as a note save. A newer note version or a newer lease invalidates this result.
             boolean current = !sql.queryForList("""
@@ -64,36 +64,7 @@ public class NoteMemoryJobs {
                     delete from app.note_memory_jobs where owner_id = ? and note_id = ? and revision = ? and attempts = ?
                     """, job.owner(), job.note(), job.revision(), job.attempt());
             if (!current || claimed == 0) return null;
-            for (var signal : signals) {
-                String key = signal.kind() + ":" + signal.topic();
-                sql.update("""
-                        insert into app.user_memory as m (id, owner_id, kind, content, state, observed_on, source_note_id,
-                            evidence, origin_note_id, memory_key, note_revision, expires_on, supersedes)
-                        select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (
-                            select prior.id from app.user_memory prior join app.note_memory_sources s
-                                on s.id = prior.origin_note_id and s.owner_id = prior.owner_id
-                            join app.notes source on source.id = prior.origin_note_id and source.owner_id = prior.owner_id
-                            join app.notes current_note on current_note.id = ? and current_note.owner_id = prior.owner_id
-                            where prior.id = ? and prior.owner_id = ? and prior.state = 'confirmed' and prior.kind = 'recent'
-                                and prior.memory_key = ? and prior.origin_note_id <> current_note.id
-                                and (prior.observed_on, source.created_at) < (cast(? as date), current_note.created_at)
-                                and prior.note_revision = s.memory_revision
-                        ) where not exists (
-                            select 1 from app.user_memory user_choice where user_choice.owner_id = ?
-                                and user_choice.origin_note_id = ? and user_choice.kind = ? and user_choice.evidence = ?
-                                and (user_choice.note_revision is null or user_choice.state = 'dismissed')
-                        )
-                        on conflict (owner_id, origin_note_id, memory_key) do update set content = excluded.content,
-                            observed_on = excluded.observed_on, evidence = excluded.evidence,
-                            note_revision = excluded.note_revision, expires_on = excluded.expires_on,
-                            supersedes = excluded.supersedes, updated_at = now()
-                        where m.note_revision is not null and m.state <> 'dismissed'
-                        """, UUID.randomUUID(), job.owner(), signal.kind(), signal.content(),
-                        "recent".equals(signal.kind()) ? "confirmed" : "candidate", signal.observedOn(), job.note(),
-                        signal.evidence(), job.note(), key, job.revision(), signal.expiresOn(), job.note(),
-                        signal.supersedes(), job.owner(), key, signal.observedOn(), job.owner(), job.note(),
-                        signal.kind(), signal.evidence());
-            }
+            writer.recordNotes(job.owner(), job.note(), job.revision(), signals);
             return null;
         });
     }

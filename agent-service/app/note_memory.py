@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .harness import Harness
 from .provider import LlmProvider
 from .prompts import PROFILE_ANALYSIS_ROLE
-from .service import _extract_json
+from .model_output import extract_json
 
 
 class PreviousStatus(BaseModel):
@@ -58,7 +58,7 @@ def extract(req: NoteMemoryRequest, provider: LlmProvider) -> NoteMemoryResult:
     previous = {entry.id: entry for entry in req.previous}
 
     def parse(raw: str) -> NoteMemoryResult:
-        result = NoteMemoryResult.model_validate(_extract_json(raw))
+        result = NoteMemoryResult.model_validate(extract_json(raw))
         seen = set()
         for signal in result.entries:
             key = (signal.kind, signal.topic)

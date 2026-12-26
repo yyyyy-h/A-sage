@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from .context_budget import prepare_input
 from .prompts import _read
-from .provider import LlmProvider, LlmUnavailable
+from .provider import LlmProvider, LlmUnavailable, call_model
 from .reply_stream import ReplyStream
 
 T = TypeVar("T")
@@ -40,6 +40,26 @@ class Harness:
         self.on_stage = on_stage
         self.on_preview = on_preview
         self.on_reasoning = on_reasoning
+
+    def execute_tool(self, stage: str, run: Callable[[], tuple[T, dict]]) -> tuple[T, dict]:
+        """Dispatch only a bound read handler. Never replay tools during model repair."""
+        if not self.invocations or self.invocations[-1].role != "node" or stage not in {
+                "search_library", "read_library", "web_search", "search_notes", "read_notes",
+                "search_context", "lookup_prerequisite"}:
+            raise PermissionError("Tool outside agent scope")
+        if "tool_call" in self.invocations[-1].context:
+            raise PermissionError("Tool already dispatched for this model response")
+        if self.on_stage:
+            self.on_stage(stage)
+        start = monotonic()
+        try:
+            data, trace = run()
+        except Exception:
+            self.record_tool_result(stage, {"status": "error", "tool": stage})
+            raise
+        trace = {"tool": stage, "elapsedMs": int((monotonic() - start) * 1000), **trace}
+        self.record_tool_result(stage, trace)
+        return data, trace
 
     def record_tool_result(self, stage: str, trace: dict) -> None:
         self.invocations[-1].context["tool_call"] = trace
@@ -82,10 +102,8 @@ class Harness:
                 preview.feed(delta)
 
             try:
-                options = {"images": images} if images else {}
-                if preview and self.on_reasoning:
-                    options["on_reasoning"] = self.on_reasoning
-                completion = stream(prompt, user, forward, **options) if preview else provider.complete(prompt, user, **options)
+                completion = call_model(provider, prompt, user, images=images,
+                                        on_delta=forward if preview else None, on_reasoning=self.on_reasoning)
                 status = "invalid"
                 result = parse(completion.text)
                 status = "ok"

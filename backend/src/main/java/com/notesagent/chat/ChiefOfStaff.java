@@ -23,7 +23,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class ChiefOfStaff {
-    private static final String NOTE_ACCESS = """
+    static final String NOTE_ACCESS = """
             n.deleted_at is null and n.status = 'active'
                 and coalesce(n.personal_context, b.use_for_personal_context, false)
             """;
@@ -127,6 +127,10 @@ public class ChiefOfStaff {
     }
 
     Map<String, Object> context(UUID owner, LocalDate today, List<Map<String, Object>> notes) {
+        return context(owner, today, notes, "");
+    }
+
+    Map<String, Object> context(UUID owner, LocalDate today, List<Map<String, Object>> notes, String question) {
         var context = db.readInTenant(owner, sql -> Map.of(
                 "tasks", sql.queryForList("""
                         select id, title, left(description,500) description, status, due_on, estimated_minutes from app.workspace_tasks where owner_id = ?
@@ -139,20 +143,21 @@ public class ChiefOfStaff {
         var input = new HashMap<String, Object>(context);
         input.put("today", today);
         input.put("notes", notes);
-        input.put("confirmedProfile", memory.available(owner, today).stream()
-                .filter(entry -> "confirmed".equals(entry.state())).limit(16).map(UserMemory.Entry::content).toList());
-
+        memory.snapshot(owner, today, ContextBuilder.Audience.CHIEF, question)
+                .forChief(input);
         return input;
     }
 
     void addPlanningMemory(Map<String, Object> context, UUID owner, LocalDate today, String zone) {
         var localZone = java.time.ZoneId.of(zone == null ? "UTC" : zone);
+        memory.addSituation(context, owner, today, localZone, null);
+        record Evidence(PlanningMemory.Statement statement, boolean review) {}
         var history = db.readInTenant(owner, sql -> sql.query("""
-                select created_at, question from app.chief_of_staff_turns
+                select created_at, question, review_evidence_id is not null as review from app.chief_memory_evidence
                 where owner_id=? order by created_at desc, id desc limit 200
-                """, (rs, row) -> new PlanningMemory.Statement(
+                """, (rs, row) -> new Evidence(new PlanningMemory.Statement(
                 rs.getTimestamp("created_at").toInstant().atZone(localZone).toLocalDate(),
-                rs.getString("question")), owner));
+                rs.getString("question")), rs.getBoolean("review")), owner));
         context.put("goalPeriods",GoalPeriods.read(db,owner,today));
         if (today.plusDays(1).getMonth()!=today.getMonth())
             context.put("nextMonthGoals",GoalPeriods.read(db,owner,today.plusDays(1)));
@@ -163,13 +168,13 @@ public class ChiefOfStaff {
         context.put("dailyReviews", report.daily().stream().filter(row -> row.get("result")!=null).limit(7)
                 .map(row -> Map.of("day",row.get("day"),"observation",row.get("result"))).toList());
         context.put("todayEnergy", report.energy());
-        context.put("planningRules", report.rules().stream().limit(30).map(row -> row.get("value")).toList());
+        context.put("planningRules", PlanningReview.ruleValues(report.rules()));
         context.put("executionPatterns", report.patterns().stream().map(row ->
                 Map.of("label", row.get("label"), "samples", row.get("n"), "summary", row.get("summary"))).toList());
-        context.put("decisionExamples",history.stream().filter(t -> t.text().startsWith("【复盘追问 ")
-                && t.text().contains("\n我的回答：") && !t.date().isBefore(today.minusDays(29)))
+        context.put("decisionExamples",history.stream().filter(Evidence::review)
+                .map(Evidence::statement).filter(t -> !t.date().isBefore(today.minusDays(29)))
                 .limit(5).map(t -> new PlanningMemory.Statement(t.date(),t.text().substring(0,Math.min(600,t.text().length())))).toList());
-        context.putAll(PlanningMemory.recall(history.stream().filter(t -> !t.text().startsWith("【复盘追问 ")).toList(), today));
+        context.putAll(PlanningMemory.recall(history.stream().filter(t -> !t.review()).map(Evidence::statement).toList(), today));
     }
 
     public DailyBrief.Brief brief(UUID owner, String zone, boolean analyze) {
@@ -186,9 +191,9 @@ public class ChiefOfStaff {
     }
 
     static String contextSummary(Map<String, Object> context) {
-        return "笔记 %d 篇 · 已确认画像 %d 条 · 任务 %d 项 · 日程 %d 项 · 近期对话 %d 轮 · 规划偏好线索 %d 条 · 近期状态线索 %d 条 · 手动偏好 %d 条 · 执行观察 %d 条".formatted(
+        return "笔记 %d 篇 · 已确认画像 %d 条 · 近期状态 %d 条 · 任务 %d 项 · 日程 %d 项 · 近期对话 %d 轮 · 规划偏好线索 %d 条 · 临时规划要求 %d 条 · 手动偏好 %d 条 · 执行观察 %d 条".formatted(
                 ((List<?>) context.get("notes")).size(), ((List<?>) context.get("confirmedProfile")).size(),
-                ((List<?>) context.get("tasks")).size(), ((List<?>) context.get("calendar")).size(),
+                ((List<?>) context.get("recentStatus")).size(), ((List<?>) context.get("tasks")).size(), ((List<?>) context.get("calendar")).size(),
                 ((List<?>) context.get("recentConversation")).size(),
                 ((List<?>) context.get("preferences")).size(), ((List<?>) context.get("temporary")).size(),
                 ((List<?>) context.get("planningRules")).size(), ((List<?>) context.get("executionPatterns")).size());

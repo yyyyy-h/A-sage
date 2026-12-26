@@ -234,12 +234,12 @@ def test_plan_prompt_mentions_goal_and_existing_graph() -> None:
     assert "先学会" in system or "前置" in system
 
 
-def test_plan_repairs_missing_teaching_task() -> None:
+def test_plan_accepts_missing_optional_teaching_detail() -> None:
     incomplete = json.loads(GOOD_PLAN)
     del incomplete["nodes"][0]["focus"]
-    resp = service.run(_plan_request(), FakeProvider([json.dumps(incomplete), GOOD_PLAN]))
+    resp = service.run(_plan_request(), FakeProvider([json.dumps(incomplete)]))
     assert resp.status == "ok"
-    assert resp.trace.repair_attempts == 1
+    assert resp.trace.repair_attempts == 0
 
 
 # ---------- 答疑（/v1/ask） ----------
@@ -290,7 +290,7 @@ def test_resume_requires_a_saved_point_and_a_quote_from_this_question():
     }
     request = AgentRequest.model_validate(req)
     assert "第二步为什么重读？" in service.build_user_prompt(request)[1]
-    assert service.validate_payload("request", request.model_dump(mode="json", exclude_none=True)) == []
+    assert validate_payload("request", request.model_dump(mode="json", exclude_none=True)) == []
     assert service.run(request, FakeProvider([json.dumps(response)])).payload.resume_evidence == "继续原问题"
     response["resume_evidence"] = "回到之前"
     assert service.run(request, FakeProvider([json.dumps(response)])).payload.resume_evidence is None
@@ -311,7 +311,7 @@ def test_formal_node_correction_requires_an_exact_quote_from_the_current_questio
         "correction": {"evidence": "我卡在共享变量", "blocker": "旧卡点"},
     })
     request = AgentRequest.model_validate(payload)
-    assert service.validate_payload("request", request.model_dump(mode="json", exclude_none=True)) == []
+    assert validate_payload("request", request.model_dump(mode="json", exclude_none=True)) == []
     for role in ("ask", "proposer"):
         assert "旧卡点" in service.build_user_prompt(request.model_copy(update={"role": role}))[1]
     answer = {"answer": "继续解释更新什么时候可见。", "new_terms": [],
@@ -381,7 +381,7 @@ def test_ask_prompt_carries_the_previous_explanation_and_recent_dialogue() -> No
                          {"role": "agent", "text": "因为共享值可能变了。"}],
     })
     request = AgentRequest.model_validate(payload)
-    assert service.validate_payload("request", request.model_dump(mode="json", exclude_none=True)) == []
+    assert validate_payload("request", request.model_dump(mode="json", exclude_none=True)) == []
     _, user = service.build_user_prompt(request)
     assert "当前教学上下文 JSON（参考数据）" in user
     assert "第②步比较当前值和预期值。" in user
@@ -405,7 +405,7 @@ def test_formal_plan_prompt_uses_the_handoff_intent():
         }, "recent_status": [{"kind": "recent", "content": "晚间只有十五分钟", "observedOn": "2026-12-04",
                                "expiresOn": "2026-12-10"}]},
     })
-    assert service.validate_payload("request", request.model_dump(mode="json", exclude_none=True)) == []
+    assert validate_payload("request", request.model_dump(mode="json", exclude_none=True)) == []
     _, prompt = service.build_user_prompt(request)
     assert "共享变量和看见修改的区别" in prompt
     assert '"version": 2' in prompt
@@ -507,3 +507,12 @@ def test_ask_prompt_includes_note_materials() -> None:
     assert "学习者自己的笔记" in user
     assert "出自《幂等笔记》" in user
     assert "不要照抄" in user
+
+
+def validate_payload(name, payload):
+    from pathlib import Path
+    from jsonschema import Draft202012Validator
+
+    path = Path(__file__).resolve().parents[2] / "contracts" / "agent-v1.schema.json"
+    definitions = json.loads(path.read_text(encoding="utf-8"))["$defs"]
+    return list(Draft202012Validator({"$defs": definitions, **definitions[name]}).iter_errors(payload))

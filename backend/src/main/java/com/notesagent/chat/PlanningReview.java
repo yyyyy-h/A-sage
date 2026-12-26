@@ -11,13 +11,22 @@ public final class PlanningReview {
     public record Report(String energy, List<Map<String,Object>> rules, List<Map<String,Object>> patterns,
                          List<Map<String,Object>> revisions, List<Map<String,Object>> daily) {}
 
+    static List<Map<String,Object>> rules(org.springframework.jdbc.core.JdbcTemplate sql, UUID owner) {
+        return sql.queryForList("""
+                select key,value from app.planning_settings where owner_id=? and key like 'rule:%' order by key
+                """, owner);
+    }
+
+    static List<String> ruleValues(List<Map<String,Object>> rules) {
+        return rules.stream().map(row -> (String) row.get("value")).filter(value -> !value.isBlank())
+                .distinct().limit(30).toList();
+    }
+
     public static Report load(TenantAwareJdbc db, UUID owner, LocalDate today) {
         return db.readInTenant(owner, sql -> {
             var energy = sql.queryForList("select value from app.planning_settings where owner_id=? and key=?",
                     String.class, owner, "energy:" + today);
-            var rules = sql.queryForList("""
-                select key,value from app.planning_settings where owner_id=? and key like 'rule:%' order by key
-                """, owner);
+            var rules = rules(sql, owner);
             // Recompute from current evidence so corrections take effect immediately and old samples age out.
             var patterns = sql.queryForList("""
                 with samples as (

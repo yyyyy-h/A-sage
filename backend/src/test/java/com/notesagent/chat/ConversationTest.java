@@ -23,6 +23,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -82,6 +83,10 @@ class ConversationTest {
     private com.notesagent.ask.AskService studyAnswers;
     @Autowired
     private UserMemory userMemory;
+    @Autowired
+    private WorkspaceReads reads;
+    @Autowired
+    private MemoryWriter writer;
     @Autowired
     private DialogueProfileJobs profileJobs;
 
@@ -165,6 +170,36 @@ class ConversationTest {
     }
 
     @Test
+    void sharedMemoryReflectsEditsAndHonorsPlanningScope() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        var day = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        String key = "rule:" + UUID.randomUUID();
+        userMemory.save(owner, null, "preference", "先处理重要事项", day, null);
+        var id = userMemory.confirmed(owner).getFirst().id();
+        for (var value : List.of("会议间隔十五分钟", "会议间隔半小时", "")) {
+            mvc.perform(put("/api/workspace/planning-review/setting").header("Authorization", "Bearer " + token)
+                    .contentType(APPLICATION_JSON).content(objectMapper.writeValueAsBytes(
+                            java.util.Map.of("key", key, "value", value)))).andExpect(status().isNoContent());
+            var input = new java.util.HashMap<String,Object>();
+            userMemory.addConversationContext(input, owner, day, "", true);
+            assertThat(input.get("planningRules")).isEqualTo(value.isEmpty() ? null : List.of(value));
+            var study = new java.util.HashMap<String,Object>();
+            userMemory.addConversationContext(study, owner, day, "", false);
+            assertThat(study).doesNotContainKey("planningRules");
+        }
+        userMemory.save(owner, id, "preference", "上午留白", day, null);
+        for (var audience : ContextBuilder.Audience.values()) {
+            assertThat(userMemory.snapshot(owner, day, audience, "").stable())
+                    .extracting(UserMemory.Entry::content).containsExactly("上午留白");
+        }
+        userMemory.remove(owner, id);
+        for (var audience : ContextBuilder.Audience.values()) {
+            assertThat(userMemory.snapshot(owner, day, audience, "").stable()).isEmpty();
+        }
+    }
+
+    @Test
     void memoryCandidatesAreVisibleAfterFirstEvidenceAndNeedConfirmationToBeUsed() throws Exception {
         UUID owner = UUID.randomUUID();
         String token = login(owner);
@@ -176,8 +211,8 @@ class ConversationTest {
         var signal = objectMapper.createObjectNode().put("kind", "interest").put("content", "喜欢做木工")
                 .put("evidence", text);
         conversations.appendMessage(owner, conversation, first, "you", text, null);
-        userMemory.recordSignal(owner, first, text, today, signal);
-        userMemory.recordSignal(owner, first, text, today, signal);
+        writer.recordSignal(owner, first, text, today, signal);
+        writer.recordSignal(owner, first, text, today, signal);
         mvc.perform(get("/api/user-memory").header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.entries.length()").value(1))
                 .andExpect(jsonPath("$.entries[0].state").value("candidate"))
@@ -185,7 +220,7 @@ class ConversationTest {
         assertThat(userMemory.confirmed(owner)).isEmpty();
         String next = "最近做木工很开心";
         conversations.appendMessage(owner, conversation, second, "you", next, null);
-        userMemory.recordSignal(owner, second, next, today, signal.put("evidence", next));
+        writer.recordSignal(owner, second, next, today, signal.put("evidence", next));
         assertThat(userMemory.confirmed(owner)).isEmpty();
         MvcResult listed = mvc.perform(get("/api/user-memory").header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.entries[0].state").value("candidate")).andReturn();
@@ -209,8 +244,8 @@ class ConversationTest {
             conversations.appendMessage(owner, conversation, message, "you", text, null);
             var signal = objectMapper.createObjectNode().put("kind", "recent").put("content", text)
                     .put("basis", basis).put("evidence", text).put("explicit", false);
-            userMemory.recordSignal(owner, message, text, today, signal);
-            userMemory.recordSignal(owner, message, text, today, signal);
+            writer.recordSignal(owner, message, text, today, signal);
+            writer.recordSignal(owner, message, text, today, signal);
         }
         assertThat(userMemory.confirmedRecent(owner, today)).extracting(UserMemory.Entry::content)
                 .containsExactly("我现在很痛苦");
@@ -221,13 +256,50 @@ class ConversationTest {
         conversations.appendMessage(owner, conversation, correctionId, "you", correction, null);
         var corrected = objectMapper.createObjectNode().put("kind", "recent").put("basis", "self_statement")
                 .put("evidence", correction).put("content", correction).put("revises", clue.id().toString());
-        userMemory.recordSignal(owner, correctionId, correction, today, corrected);
+        writer.recordSignal(owner, correctionId, correction, today, corrected);
         assertThat(userMemory.relevant(owner, today, "学习")).extracting(UserMemory.Entry::content)
                 .contains(correction).doesNotContain(clue.content());
         assertThat(userMemory.confirmedRecent(owner, today.plusDays(7))).isEmpty();
         mvc.perform(get("/api/user-memory").header("Authorization", "Bearer " + token))
                 .andExpect(jsonPath("$.entries.length()").value(2))
                 .andExpect(jsonPath("$.entries[?(@.state == 'candidate')]").isEmpty());
+    }
+
+    @Test
+    void topicCanEvolveAcrossThreeConfirmationsWithoutRestoringDismissedMemory() throws Exception {
+        var owner = UUID.randomUUID();
+        var conversation = UUID.fromString(createConversation(login(owner)));
+        var day = java.time.LocalDate.now();
+        var signal = objectMapper.createObjectNode().put("kind", "tendency").put("basis", "contextual_pattern");
+        signal.putObject("inference").put("topic","工作时段").putArray("supporting");
+        UUID latest = null;
+        for (int i = 0; i < 3; i++) {
+            var message = UUID.randomUUID();
+            String text = "工作时段选择" + i;
+            conversations.appendMessage(owner, conversation, message, "you", text, null);
+            assertThat(writer.recordSignal(owner, message, text, day, signal.put("evidence", text).put("content", text))).isOne();
+            var candidate = userMemory.relevant(owner, day, text).stream()
+                    .filter(e -> "candidate".equals(e.state())).findFirst().orElseThrow();
+            assertThat(candidate.knowledge()).isEqualTo("inference");
+            latest = candidate.id();
+            userMemory.save(owner, latest, "tendency", text, day, null);
+            var active = userMemory.confirmed(owner);
+            assertThat(active).extracting(UserMemory.Entry::content).containsExactly(text);
+            assertThat(active.getFirst().knowledge()).isEqualTo("user_confirmed");
+            assertThat(objectMapper.valueToTree(userMemory.settings(owner)).path("versions").path(latest.toString()).size()).isEqualTo(i);
+            assertThat(userMemory.searchConfirmed(owner, day, "工作时段")).hasSize(1);
+        }
+        var late = UUID.randomUUID();
+        conversations.appendMessage(owner, conversation, late, "you", "过时的判断", null);
+        assertThat(writer.recordSignal(owner, late, "过时的判断", day.minusDays(1),
+                signal.put("evidence","过时的判断").put("content","过时的判断"))).isZero();
+        userMemory.remove(owner, latest);
+        assertThat(userMemory.confirmed(owner)).isEmpty();
+        assertThat(objectMapper.valueToTree(userMemory.settings(owner)).path("versions").size()).isZero();
+        var next = UUID.randomUUID();
+        conversations.appendMessage(owner, conversation, next, "you", "新的判断", null);
+        assertThat(writer.recordSignal(owner, next, "新的判断", day,
+                signal.put("evidence","新的判断").put("content","新的判断"))).isZero();
     }
 
     @Test
@@ -246,7 +318,7 @@ class ConversationTest {
             conversations.appendMessage(owner, conversation, UUID.randomUUID(), "agent", "直接部署还是准备回滚？", null);
             UUID message = UUID.randomUUID();
             conversations.appendMessage(owner, conversation, message, "you", replies[i], null);
-            userMemory.recordSignal(owner, message, replies[i], today, signal.put("evidence", replies[i]).put("content", replies[i]));
+            writer.recordSignal(owner, message, replies[i], today, signal.put("evidence", replies[i]).put("content", replies[i]));
             var ranked = userMemory.relevant(owner, today, "发布");
             if (i == 0) id = ranked.getFirst().id();
             if (i == 1) {
@@ -288,12 +360,12 @@ class ConversationTest {
         var supporting = signal.putObject("inference").put("topic", topic)
                 .putArray("supporting").addObject();
         supporting.put("messageId", sameChatMessage.toString()).put("quote", "这条原话不存在");
-        userMemory.recordSignal(owner, currentMessage, currentText, today, signal);
+        writer.recordSignal(owner, currentMessage, currentText, today, signal);
         mvc.perform(get("/api/user-memory").header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.entries.length()").value(0));
         supporting.put("quote", sameChatText);
-        userMemory.recordSignal(owner, currentMessage, currentText, today, signal);
-        userMemory.recordSignal(owner, currentMessage, currentText, today, signal);
+        writer.recordSignal(owner, currentMessage, currentText, today, signal);
+        writer.recordSignal(owner, currentMessage, currentText, today, signal);
         var snapshot = mvc.perform(get("/api/user-memory").header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.entries.length()").value(1))
                 .andExpect(jsonPath("$.entries[0].state").value("candidate"))
@@ -312,7 +384,7 @@ class ConversationTest {
         String revised = "长期投入前会先试一次，小额支出可以直接决定";
         conversations.appendMessage(owner, current, laterMessage, "you", laterText, null);
         ((com.fasterxml.jackson.databind.node.ArrayNode) signal.path("inference").path("supporting")).removeAll();
-        userMemory.recordSignal(owner, laterMessage, laterText, today, signal.put("content", revised).put("evidence", laterText));
+        writer.recordSignal(owner, laterMessage, laterText, today, signal.put("content", revised).put("evidence", laterText));
         assertThat(userMemory.confirmed(owner)).extracting(UserMemory.Entry::content).containsExactly(content);
         var revisedSnapshot = objectMapper.valueToTree(userMemory.settings(owner));
         UUID revisedId = UUID.fromString(revisedSnapshot.path("entries").get(0).path("id").asText());
@@ -344,7 +416,7 @@ class ConversationTest {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         try (var requests = Executors.newVirtualThreadPerTaskExecutor()) {
             server.setExecutor(requests);
-            server.createContext("/internal/teaching/dialogue", exchange -> {
+            server.createContext("/internal/dialogue", exchange -> {
                 try (exchange) {
                     capturedNode.set(objectMapper.readTree(exchange.getRequestBody()));
                     foregroundEntered.countDown();
@@ -380,7 +452,7 @@ class ConversationTest {
             String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
             var keys = org.mockito.Mockito.mock(AccountModelKeys.class);
             var gateway = new DialogueService(preferences, learningEvidence, conversations, objectMapper, studyData,
-                    studySessions, studyAnswers, userMemory, null, keys, profileJobs, true, baseUrl, 10, "test-token");
+                    studySessions, studyAnswers, userMemory, null, keys, profileJobs, reads, true, baseUrl, 10, "test-token");
             var worker = new DialogueProfileWorker(profileJobs, keys, baseUrl, 10, "test-token");
             try {
                 var reply = requests.submit(() -> gateway.respondToMessage(owner, conversation, null, message, text,
@@ -390,6 +462,8 @@ class ConversationTest {
                 assertThat(reply.get(5, TimeUnit.SECONDS)).containsEntry("answer", "可以继续用一道小题启动。");
                 assertThat(analysisJob.isDone()).isFalse();
                 assertThat(capturedNode.get().has("profileSources")).isFalse();
+                assertThat(capturedNode.get().has("learning_preferences")).isFalse();
+                assertThat(capturedNode.get().has("studyNode")).isFalse();
                 assertThat(capturedAnalysis.get().path("sourceMessageId").asText()).isEqualTo(message.toString());
                 assertThat(capturedAnalysis.get().path("profileSources").get(0).path("id").asText())
                         .isEqualTo(previous.toString());
@@ -469,7 +543,7 @@ class ConversationTest {
             }
         };
         var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/internal/teaching/dialogue/stream", exchange -> {
+        server.createContext("/internal/dialogue/stream", exchange -> {
             try (exchange) {
                 JsonNode request = objectMapper.readTree(exchange.getRequestBody());
                 if (!message.toString().equals(request.path("sourceMessageId").asText())
@@ -492,7 +566,7 @@ class ConversationTest {
         server.start();
         var gateway = new DialogueService(preferences, learningEvidence, conversations, objectMapper, studyData,
                 studySessions, studyAnswers, userMemory, null, org.mockito.Mockito.mock(AccountModelKeys.class),
-                org.mockito.Mockito.mock(DialogueProfileJobs.class), true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
+                org.mockito.Mockito.mock(DialogueProfileJobs.class), reads, true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
         var service = new DialogueTurns(tenantJdbc, gateway,
                 new com.notesagent.notes.NoteDraftService(port, notes, terms, steps, draftOperations, conversations),
                 objectMapper, goals, conversations);
@@ -589,7 +663,7 @@ class ConversationTest {
         try {
             var gateway = new DialogueService(preferences, learningEvidence, conversations, objectMapper, studyData,
                     studySessions, studyAnswers, userMemory, null, org.mockito.Mockito.mock(AccountModelKeys.class),
-                    org.mockito.Mockito.mock(DialogueProfileJobs.class), true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
+                    org.mockito.Mockito.mock(DialogueProfileJobs.class), reads, true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
             var reply = gateway.respond(conversation, session, "线程和进程有什么关系");
             assertThat(reply).containsEntry("answer", "线程属于进程。");
             assertThat(reply).containsEntry("approach", "先定位线程所在的进程。");
@@ -666,6 +740,101 @@ class ConversationTest {
         facts.clear();
         preferences.addTo(owner, facts);
         assertThat(facts).isEmpty();
+    }
+
+    @Test
+    void contextSearchChecksOwnerAndCurrentNotePermission() throws Exception {
+        UUID owner = UUID.randomUUID(), note = UUID.randomUUID();
+        UUID conversation = UUID.fromString(createConversation(login(owner)));
+        conversations.appendMessage(owner, conversation, UUID.randomUUID(), "you", "晚上完成作业", null);
+        conversations.appendMessage(owner, conversation, UUID.randomUUID(), "agent", "完成作业", null);
+        notes.insert(note, owner, "本周", "晚上完成作业");
+        userMemory.setNote(owner, note, true);
+        var query = new WorkspaceReads.Search("notes", "完成作业");
+        var zone = java.time.ZoneOffset.UTC;
+        var tools = new com.notesagent.agent.ToolHarness(com.notesagent.agent.ToolHarness.Scope.CHIEF);
+        try (var chief = reads.open(owner, tools, zone)) {
+            assertThat(reads.search(chief.key, owner, new WorkspaceReads.Search("history", "完成作业"))).isEmpty();
+        }
+        var lease = reads.dialogue(owner, zone, null);
+        try (lease) {
+            var list = objectMapper.convertValue(java.util.Map.of("action", "taskList"), WorkspaceAction.class);
+            org.junit.jupiter.api.Assertions.assertThrows(com.notesagent.api.ApiException.class,
+                    () -> reads.read(lease.key, owner, list));
+            assertThat(reads.search(lease.key, owner, new WorkspaceReads.Search("history", "完成作业"))).hasSize(1);
+            org.junit.jupiter.api.Assertions.assertThrows(com.notesagent.api.ApiException.class,
+                    () -> reads.search(lease.key, UUID.randomUUID(), query));
+            assertThat(reads.search(lease.key, owner, query)).hasSize(1);
+            userMemory.setNote(owner, note, false);
+            assertThat(reads.search(lease.key, owner, query)).isEmpty();
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(com.notesagent.api.ApiException.class,
+                () -> reads.search(lease.key, owner, query));
+    }
+
+    @Test
+    void situationRechecksAuthorizedNotesBeforeReuse() throws Exception {
+        UUID owner = UUID.randomUUID(), note = UUID.randomUUID();
+        login(owner);
+        notes.insert(note, owner, "本周", "晚上完成作业");
+        userMemory.setNote(owner, note, true);
+        var zone = java.time.ZoneId.of("Asia/Shanghai");
+        var day = java.time.LocalDate.now(zone);
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var release = new java.util.concurrent.CountDownLatch(1);
+        server.createContext("/internal/profile-analysis/situation", exchange -> {
+            try (exchange) {
+                calls.incrementAndGet();
+                var data = objectMapper.readTree(exchange.getRequestBody());
+                assertThat(data.path("today").asText()).isEqualTo(day.toString());
+                assertThat(data.path("sources").get(0).path("day").asText()).isEqualTo(day.toString());
+                assertThat(data.path("sources").size()).isEqualTo(1);
+                assertThat(data.path("sources").get(0).has("id")).isFalse();
+                if (calls.get() == 1) {
+                    exchange.sendResponseHeaders(422, -1);
+                    return;
+                }
+                try { release.await(5, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                byte[] body = """
+                        {"items":[{"kind":"focus","text":"已在晚上完成作业","evidence":[{"index":0,"quote":"晚上完成作业"}]}]}
+                        """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200,body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        var service = new RecentSituation(tenantJdbc, org.mockito.Mockito.mock(com.notesagent.auth.AccountModelKeys.class),
+                "http://127.0.0.1:" + server.getAddress().getPort(), 5, true);
+        try {
+            assertThat(service.sources(owner, day, zone)).hasSize(1);
+            assertThat(service.sources(UUID.randomUUID(), day, zone)).isEmpty();
+            var view = service.read(owner, day, zone, null, false);
+            for (int i = 0; i < 50 && view.state().equals("updating"); i++) {
+                Thread.sleep(50);
+                view = service.read(owner, day, zone, null, false);
+            }
+            assertThat(view.state()).isEqualTo("invalidInput");
+            assertThat(service.read(owner, day, zone, null, true).state()).isEqualTo("updating");
+            assertThat(service.read(owner, day, zone, null, false).state()).isEqualTo("updating");
+            release.countDown();
+            for (int i = 0; i < 50; i++) {
+                view = service.read(owner, day, zone, null, false);
+                if (!view.state().equals("updating")) break;
+                Thread.sleep(50);
+            }
+            assertThat(view.state()).isEqualTo("ready");
+            assertThat(view.items().getFirst().evidence().getFirst().kind()).isEqualTo("note");
+            userMemory.setNote(owner, note, false);
+            assertThat(service.read(owner, day, zone, null, false).items()).isEmpty();
+            assertThat(calls.get()).isEqualTo(2);
+        } finally {
+            release.countDown();
+            service.close();
+            server.stop(0);
+        }
     }
 
     private String login() throws Exception {

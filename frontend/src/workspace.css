@@ -207,3 +207,11 @@ details[open] > .workspace-nav-group > svg { rotate: 90deg; }
   from { opacity: 0; transform: translateX(-3px); }
   to { opacity: 1; transform: translateX(0); }
 }
+
+.context-report { margin: 4px 0 12px; font-size: 12px; line-height: 1.65; color: var(--muted); }
+.context-report summary { width: fit-content; cursor: pointer; transition: color .16s; }
+.context-report summary:hover { color: var(--text); }
+.context-report[open] { padding-inline-start: 12px; border-inline-start: 2px solid #819abb; }
+.context-report > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.context-report > div span { background: var(--surface-2); border-radius: 6px; padding: 2px 7px; }
+.context-report p, .context-report > div { margin: 5px 0 0; }

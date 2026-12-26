@@ -224,12 +224,12 @@ public class TeachService {
                                     delta == null ? Map.of() : Map.of("text", delta)), fragment -> sink.send("reasoning", Map.of("text", fragment))));
                 } else {
                     String raw = proposer.streamPropose(ownerId, termId, remaining, lastError, refs, task);
-                    var violations = proposer.validate(raw);
-                    if (!violations.isEmpty()) {
-                        lastError = "输出不符合契约：" + violations;
+                    try {
+                        proposal = proposer.parseProposal(raw);
+                    } catch (IllegalStateException invalid) {
+                        lastError = "请返回包含非空 explanation 的 JSON 对象。";
                         continue;
                     }
-                    proposal = proposer.parseProposal(raw);
                 }
                 if (proposal.usage() != null && proposal.usage().isArray()) proposal.usage().forEach(usage::add);
                 Map<String, Object> result = commit(ownerId, termId, proposal, replacement,

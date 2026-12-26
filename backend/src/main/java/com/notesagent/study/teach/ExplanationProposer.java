@@ -6,7 +6,6 @@ import com.notesagent.agent.context.ContextAssembler;
 import com.notesagent.agent.context.ContextAssembler.AssembledContext;
 import com.notesagent.agent.context.ContextAssembler.ContextRequest;
 import com.notesagent.agent.context.ContextAssembler.Zone;
-import com.notesagent.agent.contract.OutputContract;
 import com.notesagent.agent.llm.LlmClient;
 import com.notesagent.agent.llm.LlmProperties;
 import com.notesagent.agent.llm.LlmUnavailableException;
@@ -50,37 +49,12 @@ public class ExplanationProposer {
     public record DeclaredTerm(String name, String definition) {
     }
 
-    private static final String SCHEMA = """
-            {
-              "type": "object",
-              "required": ["explanation", "new_terms"],
-              "properties": {
-                "explanation": { "type": "string", "minLength": 20 },
-                "new_terms": {
-                  "type": "array",
-                  "maxItems": 2,
-                  "items": {
-                    "type": "object",
-                    "required": ["name"],
-                    "properties": {
-                      "name": { "type": "string", "minLength": 1 },
-                      "definition": { "type": "string" }
-                    },
-                    "additionalProperties": false
-                  }
-                }
-              },
-              "additionalProperties": false
-            }
-            """;
-
     private final LlmClient client;
     private final LlmProperties props;
     private final TermRepository terms;
     private final ContextAssembler assembler;
     private final TraceRecorder trace;
     private final ObjectMapper mapper = new ObjectMapper();
-    private final OutputContract contract = new OutputContract(SCHEMA);
     private final String systemPrompt;
 
     public ExplanationProposer(LlmClient client, LlmProperties props, TermRepository terms,
@@ -117,19 +91,20 @@ public class ExplanationProposer {
                 throw new IllegalStateException("教学模型不可用：" + e.getMessage(), e);
             }
 
-            List<OutputContract.ContractViolation> violations = contract.validate(completion.text());
+            Proposal proposal = null;
+            try {
+                proposal = parseProposal(completion.text());
+            } catch (IllegalStateException invalid) {
+                log.warn("讲解提案无法解析（第 {} 次）", attempt + 1);
+                userPrompt += "\n请返回包含非空 explanation 的 JSON 对象。";
+            }
             trace.record(new TraceRecorder.InvocationTrace(
                     trace.nextId(), "proposer", "proposer-system", 3, completion.model(),
                     System.currentTimeMillis() - started, completion.tokensIn(),
                     completion.tokensOut(), attempt, 0,
-                    List.of(Zone.Z0_SYSTEM_RULES.name(), Zone.Z2_FACTS.name()), !violations.isEmpty()));
+                    List.of(Zone.Z0_SYSTEM_RULES.name(), Zone.Z2_FACTS.name()), proposal == null));
 
-            if (violations.isEmpty()) {
-                return parseProposal(completion.text());
-            }
-            log.warn("讲解提案不符合契约（第 {} 次）：{}", attempt + 1, violations);
-            userPrompt = userPrompt + "\n\n【上次输出不合法】" + violations
-                    + "\n请只输出符合格式的 JSON。";
+            if (proposal != null) return proposal;
         }
         throw new IllegalStateException("教学模型输出始终不符合契约");
     }
@@ -162,13 +137,17 @@ public class ExplanationProposer {
     public Proposal parseProposal(String text) {
         try {
             JsonNode node = mapper.readTree(text);
-            String explanation = node.path("explanation").asText("");
-            List<DeclaredTerm> declared = new ArrayList<>();
-            node.path("new_terms").forEach(n ->
-                    declared.add(new DeclaredTerm(n.path("name").asText(),
-                            n.path("definition").isMissingNode() ? null : n.path("definition").asText())));
-            if (explanation.isBlank()) {
+            if (!node.path("explanation").isTextual() || node.get("explanation").asText().isBlank()) {
                 throw new IllegalStateException("讲解为空");
+            }
+            String explanation = node.get("explanation").asText();
+            List<DeclaredTerm> declared = new ArrayList<>();
+            if (node.path("new_terms").isArray()) {
+                for (JsonNode term : node.get("new_terms")) {
+                    if (term.path("name").isTextual() && !term.get("name").asText().isBlank()) {
+                        declared.add(new DeclaredTerm(term.get("name").asText(), term.path("definition").textValue()));
+                    }
+                }
             }
             return new Proposal(explanation, declared);
         } catch (IllegalStateException e) {
@@ -176,11 +155,6 @@ public class ExplanationProposer {
         } catch (Exception e) {
             throw new IllegalStateException("讲解提案无法解析: " + e.getMessage(), e);
         }
-    }
-
-    /** 校验一段原始输出是否符合契约（流式结束后调用）。 */
-    public List<OutputContract.ContractViolation> validate(String raw) {
-        return contract.validate(raw);
     }
 
     private String buildUserPrompt(UUID ownerId, UUID termId, int remainingBudget,

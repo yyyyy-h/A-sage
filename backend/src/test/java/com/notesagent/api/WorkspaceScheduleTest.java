@@ -219,6 +219,31 @@ class WorkspaceScheduleTest {
                 .andReturn();
         mvc.perform(asyncDispatch(req)).andExpect(content().string(org.hamcrest.Matchers.containsString("Understood")));
         mvc.perform(get(url).header("Authorization",mine)).andExpect(jsonPath("$.daily[0].question").doesNotExist());
+        var check = "select count(*) from app.chief_memory_evidence where owner_id=? and review_evidence_id is not null";
+        Integer linked = db.readInTenant(owner, sql -> sql.queryForObject(check,Integer.class,owner));
+        assertThat(linked).isEqualTo(1);
+        var contexts = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        doAnswer(call -> {
+            contexts.add(call.getArgument(1));
+            java.util.function.Consumer<String> emit = call.getArgument(2);
+            emit.accept("Acknowledged");
+            return null;
+        }).when(model).streamComplete(anyString(), anyString(), any());
+        String chat = "/api/workspace/chief-chat";
+        var before = mvc.perform(post(chat).header("Authorization",mine).contentType(APPLICATION_JSON)
+                .content(chiefMessage(UUID.randomUUID().toString(),"Talk about my preferences"))).andReturn();
+        mvc.perform(asyncDispatch(before)).andExpect(status().isOk());
+        assertThat(contexts.getLast()).contains("I had a meeting");
+        mvc.perform(delete(root+"/daily/"+day).header("Authorization",mine)).andExpect(status().isNoContent());
+        Integer revoked = db.readInTenant(owner, sql -> sql.queryForObject(check,Integer.class,owner));
+        assertThat(revoked).isZero();
+        var after = mvc.perform(post(chat).header("Authorization",mine).contentType(APPLICATION_JSON)
+                .content(chiefMessage(UUID.randomUUID().toString(),"Talk about my preferences again"))).andReturn();
+        mvc.perform(asyncDispatch(after)).andExpect(status().isOk());
+        assertThat(contexts).hasSize(2);
+        assertThat(contexts.getLast()).doesNotContain("I had a meeting", "What changed?", "Understood");
+        mvc.perform(get("/api/workspace/chief-chat").header("Authorization",mine))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("I had a meeting")));
     }
 
     @Test
@@ -742,30 +767,167 @@ class WorkspaceScheduleTest {
                     """.formatted(day, next));
             return null;
         }).when(model).streamComplete(anyString(), anyString(), any());
-        when(model.complete(anyString(), anyString())).thenReturn(
-                new LlmClient.Completion("SKIP", 0, 0, "fake"),
-                new LlmClient.Completion("CREATE", 0, 0, "fake"));
-        for (String text : java.util.List.of("能写入日程吗？", "给我写入日程", "再导入一次")) {
-            var request = mvc.perform(post("/api/workspace/chief-chat").header("Authorization", mine)
-                    .contentType(APPLICATION_JSON).content(chiefMessage(UUID.randomUUID().toString(), text))).andReturn();
-            mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")));
-            mvc.perform(get(EVENTS + "?from=" + day + "&to=" + next.plusDays(1)).header("Authorization", mine))
-                    .andExpect(jsonPath("$.length()").value(text.contains("？") ? 0 : 2));
-        }
+        String path = EVENTS + "?from=" + day + "&to=" + next.plusDays(1);
+        sendChief(mine, "能写入日程吗？");
+        mvc.perform(get(path).header("Authorization", mine)).andExpect(jsonPath("$").isEmpty());
+        String old = confirmation(sendChief(mine, "给我写入日程"));
+        sendChief(mine, "不要写入");
+        assertThat(sendChief(mine, old)).contains("失效");
+        String preview = sendChief(mine, "给我写入日程");
+        mvc.perform(get(path).header("Authorization", mine)).andExpect(jsonPath("$").isEmpty());
+        String confirm = confirmation(preview);
+        assertThat(sendChief(auth(), confirm)).contains("失效");
+        sendChief(mine, confirm);
+        assertThat(sendChief(mine, confirm)).contains("失效");
+        sendChief(mine, confirmation(sendChief(mine, "再导入一次")));
+        mvc.perform(get(path).header("Authorization", mine)).andExpect(jsonPath("$.length()").value(2));
+        org.mockito.Mockito.verify(model, org.mockito.Mockito.never()).complete(anyString(), anyString());
         command(mine,"{\"action\":\"undo\"}");
         mvc.perform(get(EVENTS + "?from=" + day + "&to=" + next.plusDays(1)).header("Authorization", mine))
                 .andExpect(jsonPath("$").isEmpty());
     }
 
-    private String command(String mine, String action) throws Exception {
+    @Test
+    void workspaceReadsExpireWithTheTurnAndCannotWrite() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String mine = auth(owner);
+        var key = new java.util.concurrent.atomic.AtomicReference<String>();
+        String path = "/internal/workspace/read";
         doAnswer(call -> {
-            java.util.function.Consumer<String> emit = call.getArgument(2);
-            emit.accept("<schedule>{\"tool\":" + action + "}</schedule>");
+            LlmClient.ContextStream sink = call.getArgument(2);
+            key.set(sink.readCapability());
+            mvc.perform(post(path).header("X-Workspace-Read", key.get()).header("X-Owner-Id", UUID.randomUUID())
+                    .contentType(APPLICATION_JSON).content("{\"action\":\"taskList\"}"))
+                    .andExpect(status().isForbidden());
+            mvc.perform(post(path).header("X-Workspace-Read", key.get()).header("X-Owner-Id", owner)
+                    .contentType(APPLICATION_JSON).content("{\"action\":\"undo\"}"))
+                    .andExpect(status().isForbidden());
+            for (int i = 0; i < 5; i++) {
+                mvc.perform(post(path).header("X-Workspace-Read", key.get()).header("X-Owner-Id", owner)
+                        .contentType(APPLICATION_JSON).content("{\"action\":\"taskList\"}"))
+                        .andExpect(status().is(i < 4 ? 200 : 403));
+            }
+            sink.accept("查询结束");
             return null;
         }).when(model).streamComplete(anyString(),anyString(),any());
-        when(model.complete(anyString(),anyString())).thenReturn(new LlmClient.Completion("ALLOW",0,0,"fake"));
         var request = mvc.perform(post("/api/workspace/chief-chat").header("Authorization",mine)
-                .contentType(APPLICATION_JSON).content(chiefMessage(UUID.randomUUID().toString(),"执行操作"))).andReturn();
+                .contentType(APPLICATION_JSON).content(chiefMessage(UUID.randomUUID().toString(),"查看任务"))).andReturn();
+        mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")));
+        mvc.perform(post(path).header("X-Workspace-Read", key.get()).header("X-Owner-Id", owner)
+                .contentType(APPLICATION_JSON).content("{\"action\":\"taskList\"}")).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void mixedWorkspaceBatchIsAtomicAndUndoable() throws Exception {
+        String mine = auth();
+        mvc.perform(post(EVENTS).header("Authorization",mine).contentType(APPLICATION_JSON).content("""
+                {"title":"Exam","startsAt":"2030-01-01T10:00","endsAt":"2030-01-01T11:00","allDay":false}
+                """)).andExpect(status().isNoContent());
+        String batch = """
+            [{"action":"taskAdd","title":"Essay"},{"action":"eventEdit","title":"Exam",
+              "from":"2030-01-01","startsAt":"2030-01-01T13:00","endsAt":"2030-01-01T14:00"}]
+            """;
+        assertThat(command(mine, batch.replace("Exam", "Missing"))).contains("整组未执行");
+        assertThat(command(mine, batch.replace("14:00", "12:00"))).contains("未通过操作校验");
+        assertThat(command(mine, batch, "先不要改")).contains("未执行");
+        assertThat(command(mine, "{\"action\":\"taskList\"}")).doesNotContain("Essay");
+        assertThat(command(mine, batch)).contains("整组撤销", "\"undoable\":true", "13:00");
+        assertThat(command(mine, "{\"action\":\"taskList\"}")).contains("Essay");
+        assertThat(command(mine, "{\"action\":\"undo\"}")).contains("已撤销");
+        assertThat(command(mine, "{\"action\":\"taskList\"}")).doesNotContain("Essay");
+        assertThat(command(mine, "{\"action\":\"eventList\"}")).contains("10:00").doesNotContain("13:00");
+    }
+
+    @Test
+    void batchCanAddTaskAndCalendarSlot() throws Exception {
+        String mine = auth();
+        String batch = """
+            [{"action":"taskAdd","title":"Report"},{"action":"eventAdd","title":"Writing",
+              "startsAt":"2035-01-01T13:00","endsAt":"2035-01-01T14:00"}]
+            """;
+        assertThat(command(mine, batch.replace("14:00","12:00"))).contains("未通过操作校验");
+        assertThat(command(mine, "{\"action\":\"taskList\"}")).doesNotContain("Report");
+        assertThat(command(mine, batch)).contains("整组撤销", "Report", "Writing");
+        assertThat(command(mine, "{\"action\":\"undo\"}")).contains("已撤销");
+        assertThat(command(mine, "{\"action\":\"taskList\"}")).doesNotContain("Report");
+        assertThat(command(mine, "{\"action\":\"eventList\"}")).doesNotContain("Writing");
+    }
+
+    @Test
+    void rejectsBatchWithDuplicateTargetOrEmbeddedUndo() throws Exception {
+        String mine = auth();
+        command(mine, "{\"action\":\"taskAdd\",\"title\":\"Read\"}");
+        String same = """
+            [{"action":"taskEdit","title":"Read","status":"done"},{"action":"taskDelete","title":"Read"}]
+            """;
+        assertThat(command(mine, same)).contains("合并");
+        assertThat(command(mine, same.replace("taskDelete", "undo"))).contains("未通过操作校验");
+        assertThat(command(mine, "{\"action\":\"taskList\"}")).contains("Read","待办");
+    }
+
+    private String command(String mine, String action) throws Exception {
+        var data = json.readTree(action);
+        String title = data.path("title").asText();
+        String text = switch (data.path("action").asText()) {
+            case "undo" -> "撤销";
+            case "taskDelete" -> "删除任务" + title;
+            case "taskAdd" -> "新增任务" + title;
+            case "taskEdit" -> "完成任务" + title;
+            default -> "按这份明细执行";
+        };
+        String reply = command(mine, action, text);
+        return reply.contains("确认执行 ") ? sendChief(mine, confirmation(reply)) : reply;
+    }
+
+    private String confirmation(String response) {
+        var match = java.util.regex.Pattern.compile("确认执行 [0-9a-f]{8}").matcher(response);
+        assertThat(match.find()).isTrue();
+        return match.group();
+    }
+
+    @Test
+    void directTaskWriteChecksActualInstructionWithoutSecondModelCall() throws Exception {
+        String mine = auth();
+        String action = "{\"action\":\"taskAdd\",\"title\":\"Essay\"}";
+        for (var text : java.util.List.of("不要新增任务Essay","新增任务Essay吗？","新增任务Other","执行操作")) {
+            command(mine, action, text);
+            mvc.perform(get(TASKS).header("Authorization",mine)).andExpect(jsonPath("$").isEmpty());
+        }
+        assertThat(command(mine,action,"请帮我新增任务Essay")).contains("\"undoable\":true");
+        mvc.perform(get(TASKS).header("Authorization",mine)).andExpect(jsonPath("$.length()").value(1));
+        org.mockito.Mockito.verify(model, org.mockito.Mockito.never()).complete(anyString(), anyString());
+    }
+
+    private String command(String mine, String action, String text) throws Exception {
+        doAnswer(call -> {
+            java.util.function.Consumer<String> emit = call.getArgument(2);
+            String field = action.stripLeading().startsWith("[") ? "tools" : "tool";
+            String intent = json.writeValueAsString(java.util.Map.of("mode","execute","evidence",text));
+            emit.accept("<schedule>{\"intent\":" + intent + ",\"" + field + "\":" + action + "}</schedule>");
+            return null;
+        }).when(model).streamComplete(anyString(),anyString(),any());
+        return sendChief(mine, text);
+    }
+
+    @Test
+    void naturalEventRequestChecksConflictsBeforeWriting() throws Exception {
+        String mine = auth();
+        String event = """
+                {"action":"eventAdd","title":"体检","startsAt":"2030-05-02T09:00","endsAt":"2030-05-02T11:00"}
+                """;
+        String request = "2030-05-02 上午九点我要去体检，帮我在日历上留两小时";
+        assertThat(command(mine, event, request)).contains("日历新增 1 项");
+        String preview = command(mine, event.replace("体检","例会"), request.replace("体检","例会"));
+        assertThat(preview).contains("重叠","确认执行");
+        String path = EVENTS + "?from=2030-05-02&to=2030-05-03";
+        mvc.perform(get(path).header("Authorization",mine)).andExpect(jsonPath("$.length()").value(1));
+        sendChief(mine, confirmation(preview));
+        mvc.perform(get(path).header("Authorization",mine)).andExpect(jsonPath("$.length()").value(2));
+    }
+
+    private String sendChief(String mine, String text) throws Exception {
+        var request = mvc.perform(post("/api/workspace/chief-chat").header("Authorization",mine)
+                .contentType(APPLICATION_JSON).content(chiefMessage(UUID.randomUUID().toString(),text))).andReturn();
         return mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")))
                 .andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
     }
@@ -818,7 +980,8 @@ class WorkspaceScheduleTest {
         mvc.perform(get(weekly).header("Authorization",mine)).andExpect(content().string(org.hamcrest.Matchers.containsString(task)));
         command(mine,"{\"action\":\"taskEdit\",\"title\":\"Read\",\"status\":\"done\"}");
         var history = mvc.perform(get(chat).header("Authorization",mine)).andReturn();
-        String edit = json.readTree(history.getResponse().getContentAsString()).at("/3/id").asText();
+        var turns = json.readTree(history.getResponse().getContentAsString());
+        String edit = turns.get(turns.size()-1).path("id").asText();
         mvc.perform(put(TASKS+"/"+task).header("Authorization",mine).contentType(APPLICATION_JSON)
                 .content("{\"title\":\"Manual\"}")).andExpect(status().isNoContent());
         var undo = mvc.perform(post(chat).header("Authorization",mine).contentType(APPLICATION_JSON)

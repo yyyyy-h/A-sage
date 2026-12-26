@@ -34,9 +34,11 @@ public class DialogueProfileJobs {
     private final JdbcTemplate jdbc;
     private final TenantAwareJdbc tenant;
     private final UserMemory memory;
+    private final MemoryWriter writer;
     private final ObjectMapper mapper;
 
-    public DialogueProfileJobs(JdbcTemplate jdbc, TenantAwareJdbc tenant, UserMemory memory, ObjectMapper mapper) {
+    public DialogueProfileJobs(JdbcTemplate jdbc, TenantAwareJdbc tenant, UserMemory memory, MemoryWriter writer, ObjectMapper mapper) {
+        this.writer = writer;
         this.jdbc = jdbc;
         this.tenant = tenant;
         this.memory = memory;
@@ -71,12 +73,10 @@ public class DialogueProfileJobs {
                     order by created_at desc, id desc limit 12
                     """, (row, index) -> new Turn(row.getString("id"), row.getString("role"), row.getString("excerpt")),
                     job.owner(), anchor.conversation(), Timestamp.from(anchor.createdAt()), job.message());
-            var available = memory.available(job.owner(), job.observedOn());
-            var stable = available.stream().filter(entry -> !"recent".equals(entry.kind())).limit(40);
-            var statuses = available.stream().filter(entry -> "recent".equals(entry.kind())).limit(8);
+            var profile = memory.snapshot(job.owner(), job.observedOn(), ContextBuilder.Audience.PROFILE, anchor.text());
             return new Input(anchor.text(), job.message(), recent.reversed(),
                     memory.profileSources(job.owner(), anchor.conversation(), job.message()),
-                    stable.map(UserMemory::graphEntry).toList(), statuses.map(UserMemory::graphEntry).toList());
+                    profile.observations(), profile.status());
         }));
     }
 
@@ -107,7 +107,7 @@ public class DialogueProfileJobs {
             }
             int applied = 0;
             for (JsonNode signal : signals) {
-                applied += memory.recordSignal(job.owner(), job.message(), input.text(), job.observedOn(), signal);
+                applied += writer.recordSignal(job.owner(), job.message(), input.text(), job.observedOn(), signal);
             }
             safe.put("applied", applied);
             String outcome = applied > 0 ? "saved" : proposed == 0 ? "empty" : accepted == 0 ? "filtered" : "unapplied";

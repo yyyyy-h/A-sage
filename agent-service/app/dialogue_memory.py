@@ -7,9 +7,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from .context_budget import turn_tokens
+from .context_budget import INPUT_BUDGET, turn_tokens
 from .provider import LlmUnavailable
-from .service import _extract_json
+from .model_output import extract_json
 
 RECENT_TARGET = 48_000
 COMPRESSION_THRESHOLD = 64_000
@@ -59,13 +59,15 @@ def _recall(question: str, segments: list[MemorySegment]) -> list[MemoryEntry]:
     return [entry for _, _, entry in ranked[:6]]
 
 
-def _older_segment(history: list[dict]) -> list[dict]:
+def _older_segment(history: list[dict], general=False) -> list[dict]:
     costs = [turn_tokens(turn) for turn in history]
-    if sum(costs) <= COMPRESSION_THRESHOLD:
+    threshold = INPUT_BUDGET * 3 // 4 if general else COMPRESSION_THRESHOLD
+    target = INPUT_BUDGET // 2 if general else RECENT_TARGET
+    if sum(costs) <= threshold:
         return []
     recent = 0
     boundary = len(history)
-    while boundary and recent < RECENT_TARGET:
+    while boundary and recent < target:
         boundary -= 1
         recent += costs[boundary]
     segment = []
@@ -90,12 +92,12 @@ def prepare_node_memory(store, owner: UUID, request, harness) -> tuple[list[dict
         segments = store.read_dialogue_memory(*key)
         covered = {str(message) for segment in segments for message in segment.message_ids}
         pending = [turn for turn in history if turn.get("id") not in covered]
-        older = _older_segment(pending)
+        older = _older_segment(pending, request.general)
         if older:
             sources = {UUID(turn["id"]): turn for turn in older}
 
             def parse(raw):
-                result = SegmentOutput.model_validate(_extract_json(raw))
+                result = SegmentOutput.model_validate(extract_json(raw))
                 for entry in result.entries:
                     original = sources.get(entry.message_id)
                     if (not original or not entry.quote.strip() or entry.quote not in original["text"]

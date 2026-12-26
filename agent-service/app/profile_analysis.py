@@ -10,7 +10,7 @@ from .contract import RecentTurn
 from .harness import Harness
 from .prompts import PROFILE_ANALYSIS_ROLE
 from .provider import DeepSeekProvider, LlmProvider
-from .service import _extract_json
+from .model_output import extract_json
 
 
 class ProfileSource(BaseModel):
@@ -108,7 +108,7 @@ def analyze_dialogue(req: DialogueAnalysisRequest, provider: LlmProvider) -> Dia
                                     thinking=False, temperature=0)
 
     def parse(raw: str) -> DialogueAnalysisResult:
-        result = _extract_json(raw)
+        result = extract_json(raw)
         if not isinstance(result, dict) or not isinstance(result.get("memorySignals"), list):
             raise ValueError("Expected memorySignals array")
         proposals = result["memorySignals"]

@@ -1,6 +1,5 @@
 package com.notesagent.chat;
 
-import com.notesagent.agent.llm.NodeReplyStream;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -9,7 +8,6 @@ import com.notesagent.goal.GoalService;
 import com.notesagent.notes.NoteDraftService;
 import com.notesagent.tenant.TenantAwareJdbc;
 import com.notesagent.tenant.TenantContext;
-import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -81,37 +79,32 @@ public class DialogueTurns {
             }
             return stored;
         });
-        var emitter = new SseEmitter(0L);
-        Thread.startVirtualThread(() -> {
-            try {
-                if (turn.result() != null) {
-                    JsonNode result = decode(turn.result());
-                    if ("plan".equals(result.path("action").asText())) {
-                        send(emitter, "done", Map.of("action", "processing"));
-                    } else {
-                        send(emitter, "done", withDraft(owner, result));
-                    }
-                } else if (turn.running() && turn.error() == null) {
-                    send(emitter, "done", Map.of("action", "processing"));
+        return TurnHarness.start(owner, mapper, 0L, "DIALOGUE_UNAVAILABLE",
+                "对话暂时不可用，请稍后重试。", () -> {}, emitter -> {
+            if (turn.result() != null) {
+                JsonNode result = decode(turn.result());
+                if ("plan".equals(result.path("action").asText())) {
+                    emitter.send("done", Map.of("action", "processing"));
                 } else {
-                    JsonNode nodeModel = turn.submitted()
-                            ? (turn.nodeModel() == null ? null : decode(turn.nodeModel())) : suppliedModel;
-                    JsonNode plan = planning && !turn.submitted() ? manualPlan(turn.text())
-                            : turn.plan() == null ? null : decode(turn.plan());
-                    run(owner, conversation, turn, session, timeZone, attempt, emitter, nodeModel, plan);
+                    emitter.send("done", withDraft(owner, result));
                 }
-            } finally {
-                emitter.complete();
+            } else if (turn.running() && turn.error() == null) {
+                emitter.send("done", Map.of("action", "processing"));
+            } else {
+                JsonNode nodeModel = turn.submitted()
+                        ? (turn.nodeModel() == null ? null : decode(turn.nodeModel())) : suppliedModel;
+                JsonNode plan = planning && !turn.submitted() ? manualPlan(turn.text())
+                        : turn.plan() == null ? null : decode(turn.plan());
+                run(owner, conversation, turn, session, timeZone, attempt, emitter, nodeModel, plan);
             }
         });
-        return emitter;
     }
 
     private void run(UUID owner, UUID conversation, Turn turn, UUID session, String timeZone,
-                     UUID attempt, SseEmitter emitter, JsonNode nodeModel, JsonNode plan) {
+                     UUID attempt, TurnHarness emitter, JsonNode nodeModel, JsonNode plan) {
         Map<String, Object> result;
         try {
-            send(emitter, "ready", Map.of());
+            emitter.send("ready", Map.of());
             JsonNode note = turn.note() == null ? null : decode(turn.note());
             boolean recoverNote = note != null && turn.error() != null && !note.has("notebookName");
             result = (note == null || recoverNote) && plan == null ? dialogue.respondToMessage(owner, conversation, session, turn.id(), turn.text(),
@@ -120,11 +113,10 @@ public class DialogueTurns {
                                 update app.conversation_messages set task_stages = array_append(task_stages, ?)
                                 where id = ? and owner_id = ? and task_attempt = ?
                                 """, stage, turn.id(), owner, attempt));
-                        send(emitter, "stage", stage);
-                    }, nodeModel, new NodeReplyStream.LivePreview(delta -> send(emitter, delta == null ? "preview-reset" : "delta",
-                            delta == null ? Map.of() : delta), fragment -> send(emitter, "reasoning", fragment))) : Map.of();
+                        emitter.send("stage", stage);
+                    }, nodeModel, emitter.preview()) : Map.of();
             if (result.containsKey("action") && !"reply".equals(result.get("action"))) {
-                send(emitter, "preview-reset", Map.of());
+                emitter.send("preview-reset", Map.of());
             }
             if (recoverNote && !"note".equals(result.get("action"))) {
                 throw ApiException.conflict("NOTE_TARGET_UNRESOLVED", "无法恢复原笔记任务，请重新说明要整理的讲解和目标笔记本。");
@@ -145,7 +137,7 @@ public class DialogueTurns {
                 } catch (java.time.DateTimeException ignored) {
                     // A malformed client time zone should not prevent the requested plan.
                 }
-                send(emitter, "stage", "plan");
+                emitter.send("stage", "plan");
                 completePlan(owner, conversation, turn.id(), attempt, plan, emitter);
                 return;
             }
@@ -162,7 +154,7 @@ public class DialogueTurns {
                 if (updated == 0) return;
             }
             if (note != null) {
-                send(emitter, "stage", "note");
+                emitter.send("stage", "note");
                 UUID termId = note.has("termId") ? UUID.fromString(note.get("termId").asText()) : null;
                 var draft = notes.createMessageDraft(owner, conversation, turn.id(), termId,
                         note.path("notebookName").asText(null));
@@ -181,10 +173,10 @@ public class DialogueTurns {
                     update app.conversation_messages set task_error = ?, task_stage = null
                     where id = ? and owner_id = ? and task_attempt = ?
                     """, message, turn.id(), owner, attempt));
-            send(emitter, "done", Map.of("action", "failed", "message", message));
+            emitter.send("done", Map.of("action", "failed", "message", message));
             return;
         }
-        send(emitter, "done", withDraft(owner, mapper.valueToTree(result)));
+        emitter.send("done", withDraft(owner, mapper.valueToTree(result)));
     }
 
     private JsonNode manualPlan(String goal) {
@@ -192,7 +184,7 @@ public class DialogueTurns {
     }
 
     private void completePlan(UUID owner, UUID conversation, UUID source, UUID attempt, JsonNode intent,
-                              SseEmitter emitter) throws JsonProcessingException {
+                              TurnHarness emitter) throws JsonProcessingException {
         String goal = intent.path("goal").asText();
         UUID handoff = intent.hasNonNull("studyHandoffId") ? UUID.fromString(intent.get("studyHandoffId").asText()) : null;
         var result = GoalService.proposalPayload(goal, handoff, goals.proposeForOwner(owner, goal, conversation, handoff));
@@ -218,7 +210,7 @@ public class DialogueTurns {
         if (committed) {
             result.put("action", "plan");
             result.put("messageId", planMessage.toString());
-            send(emitter, "done", result);
+            emitter.send("done", result);
         }
     }
 
@@ -272,11 +264,4 @@ public class DialogueTurns {
         }
     }
 
-    private void send(SseEmitter emitter, String kind, Object value) {
-        try {
-            emitter.send(SseEmitter.event().name(kind).data(mapper.writeValueAsString(value)));
-        } catch (IOException | IllegalStateException ignored) {
-            // A disconnected viewer cannot cancel a submitted turn.
-        }
-    }
 }

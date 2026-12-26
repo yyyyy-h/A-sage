@@ -198,7 +198,7 @@ export default function PlanningReview({ reviewRef, onChanged }: { onChanged?: (
       </>}
       {report && tab === 'memory' && <>
         <h3>我的规划偏好</h3>
-        <p>优先参考你写下的习惯，临时要求以本轮对话为准。</p>
+        <p>普通对话和幕僚长都会参考这里保存的偏好。本轮有不同安排时，以你当下的要求为准。</p>
         <form onSubmit={e => { e.preventDefault(); if (rule.trim()) setting(editing || 'rule:' + crypto.randomUUID(), rule); }}>
           <input ref={ruleInput} aria-label="规划偏好" placeholder="例如，两场会议之间留 15 分钟" maxLength={180} value={rule}
             onChange={e => setRule(e.target.value)} disabled={busy} />

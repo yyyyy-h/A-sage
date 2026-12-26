@@ -54,16 +54,16 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const isDialogueStage = (value: unknown): value is DialogueStage =>
   value === 'planner' || value === 'profile_recall' || value === 'node' || value === 'compression'
-  || value === 'web_search' || value === 'search_notes' || value === 'read_notes' || value === 'lookup_prerequisite'
+  || value === 'web_search' || value === 'search_notes' || value === 'read_notes' || value === 'search_context' || value === 'lookup_prerequisite'
   || value === 'search_library' || value === 'read_library';
 type ModelStage = 'planner' | 'profile_recall' | 'node' | 'compression';
-export type DialogueToolStage = 'web_search' | 'search_notes' | 'read_notes' | 'lookup_prerequisite'
+export type DialogueToolStage = 'web_search' | 'search_notes' | 'read_notes' | 'search_context' | 'lookup_prerequisite'
   | 'search_library' | 'read_library';
 export type DialogueStage = ModelStage | DialogueToolStage;
 type ToolOutcome = 'ok' | 'empty' | 'timeout' | 'error';
 export type DialogueProgressEvent = DialogueStage | `approach:${string}` | `context:${number}:${number}` | `${DialogueToolStage}:${ToolOutcome}:${number}`;
 
-const toolResultPattern = /^(web_search|search_notes|read_notes|search_library|read_library|lookup_prerequisite):(ok|empty|timeout|error):([0-9]{1,5})$/;
+const toolResultPattern = /^(web_search|search_notes|read_notes|search_library|read_library|search_context|lookup_prerequisite):(ok|empty|timeout|error):([0-9]{1,5})$/;
 
 export const isDialogueProgressEvent = (value: unknown): value is DialogueProgressEvent =>
   isDialogueStage(value) || (typeof value === 'string' && (toolResultPattern.test(value) || /^approach:.{1,180}$/u.test(value) || /^context:\d{1,5}:\d{1,5}$/.test(value)));
@@ -97,6 +97,11 @@ export type HarnessCall = {
     context_tokens: number;
     history_tokens: number;
     history_truncated?: boolean;
+    sources?: Record<string, number>;
+    window?: number;
+    output_reserve?: number;
+    omitted?: number;
+    observations?: { date: string; source: string; preliminary: boolean }[];
     first_content_ms?: number;
     tool_call?: { tool: string; elapsedMs: number; status?: string; resultCount?: number };
     learning_preferences_applied?: boolean;
@@ -797,13 +802,14 @@ export const listNotebooks = () =>
 export type MemoryKind = 'preference' | 'constraint' | 'interest' | 'tendency' | 'recent';
 export type MemoryInput = { kind: MemoryKind; content: string; observedOn: string; sourceNoteId: string | null };
 export type MemoryEntry = MemoryInput & {
+  knowledge?: 'user_confirmed' | 'note_observation' | 'dialogue_observation' | 'inference' | 'clue' | 'legacy';
   id: string; state: 'candidate' | 'confirmed'; sourceNoteTitle: string | null;
   sourceMessageId: string | null; conversationId: string | null; evidence: string | null;
   expiresOn?: string | null; automatic?: boolean; superseded?: boolean;
   profileTopic?: string | null;
   profileSources?: { messageId: string; conversationId: string; createdAt: string; precedingReply?: string | null; quote: string }[] | null;
 };
-export type UserMemorySettings = { entries: MemoryEntry[]; notebookIds: string[]; automaticNotebookIds?: string[] };
+export type UserMemorySettings = { versions?: Record<string, { id: string; content: string; observedOn: string }[]>; entries: MemoryEntry[]; notebookIds: string[]; automaticNotebookIds?: string[] };
 export const getUserMemory = () => api<UserMemorySettings>('/api/user-memory');
 export const saveUserMemory = (value: MemoryInput, id?: string) =>
   api<UserMemorySettings>(id ? `/api/user-memory/${id}` : '/api/user-memory', {

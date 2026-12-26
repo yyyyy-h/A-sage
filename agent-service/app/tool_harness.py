@@ -1,94 +1,22 @@
 """Role-scoped tool calls for formal node answers and learning plans."""
-
 import os
 import re
-from dataclasses import dataclass
-from datetime import date
-from math import isfinite
-from threading import BoundedSemaphore
-from typing import Annotated, Literal
-from uuid import UUID, uuid4
+from typing import Annotated
+from uuid import uuid4
 
-import httpx
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from . import service
-from .contract import Answer, Material, PlanProposal, PlanningEvidence, PrerequisiteEvidence, ReturnPoint
+from .contract import Answer, PlanProposal, PlanningEvidence, PrerequisiteEvidence, ReturnPoint
+from .data_gateway import ReadTools, data_query
+from .note_reads import NoteHit
 from .provider import LlmUnavailable
-from .tool_registry import Tool, ToolExecutor, ToolRegistry
-
-
-class NoteHit(Material):
-    text: str = Field(max_length=4000)
-    noteId: str | None = None
-    createdAt: str | None = None
-    updatedAt: str | None = None
-    truncated: bool = False
-    summary: str | None = Field(default=None, max_length=1800)
+from .tool_registry import Tool, ToolRegistry
 
 
 class PrerequisiteData(BaseModel):
     evidence: PrerequisiteEvidence
     materials: list[NoteHit] = Field(max_length=2)
-
-
-class NoteData(BaseModel):
-    materials: list[NoteHit] = Field(max_length=20)
-    hasMore: bool = False
-    recentMemory: list[dict] = Field(default_factory=list, max_length=10)
-
-
-class NoteDateQuery(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    startDate: date
-    endDate: date
-    field: Literal["created", "updated"]
-
-    @model_validator(mode="after")
-    def validate_order(self):
-        if self.startDate >= self.endDate:
-            raise ValueError("Note date range must be nonempty")
-        return self
-
-
-class NoteQuery(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    text: str | None = Field(default=None, max_length=200)
-    range: NoteDateQuery | None = None
-    count: int | None = Field(default=None, strict=True, ge=1, le=20)
-    scope: Literal["all", "personal"] | None = None
-
-    @model_validator(mode="after")
-    def require_filter(self):
-        if not self.text and not self.range:
-            raise ValueError("Note search requires text or a date range")
-        if self.scope == "personal" and (self.text or not self.range):
-            raise ValueError("Personal notes require a date range")
-        return self
-
-
-class NoteReadSelector(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    noteId: UUID
-    offset: int | None = Field(default=None, ge=0, le=200000)
-    focus: str | None = Field(default=None, max_length=120)
-
-
-class NoteReadQuery(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    notes: list[NoteReadSelector] = Field(min_length=1, max_length=3)
-
-
-class NotePages(BaseModel):
-    class Page(BaseModel):
-        noteId: UUID
-        source: str
-        text: str = Field(max_length=4000)
-        offset: int
-        totalChars: int
-        truncated: bool
-
-    notes: list[Page] = Field(max_length=3)
 
 
 class DependencyQuery(BaseModel):
@@ -100,79 +28,27 @@ class PrerequisiteQuery(DependencyQuery):
     text: Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=100)]
 
 
-@dataclass(frozen=True)
-class StudyDataContext:
-    base_url: str
-    capability: str
-    time_zone: str = "UTC"
-
-
-def study_data_query(path):
-    def query(context, arguments, timeout):
-        payload = arguments.model_dump(mode="json", exclude_none=True)
-        if isinstance(arguments, NoteQuery) and arguments.range:
-            payload["range"]["timeZone"] = context.time_zone
-        response = httpx.post(f"{context.base_url}/internal/study-data/{path}",
-                              json=payload,
-                              headers={"X-Study-Data-Capability": context.capability},
-                              timeout=timeout)
-        response.raise_for_status()
-        return response.json()
-
-    return query
-
-
 REGISTRY = ToolRegistry(
-    Tool(
-        name="search_notes", version=4, roles=frozenset({"dialogue_node"}),
-        reason="从当前账户笔记检索本轮问题的相关材料",
-        input_model=NoteQuery, output_model=NoteData,
-        handler=study_data_query("notes"),
-        result_count=lambda result: len(result.materials) + len(result.recentMemory),
-    ),
-    Tool(
-        name="read_note_pages", version=1, roles=frozenset({"dialogue_node"}),
-        reason="核对本轮检索命中笔记中的原文",
-        input_model=NoteReadQuery, output_model=NotePages,
-        handler=study_data_query("notes/read"),
-        result_count=lambda result: len(result.notes),
-    ),
     Tool(
         name="lookup_prerequisite", version=1, roles=frozenset({"ask", "dialogue_node"}),
         reason="补查答疑指出的前置缺口",
         input_model=PrerequisiteQuery, output_model=PrerequisiteData,
-        handler=study_data_query("prerequisite"),
+        handler=data_query("prerequisite"),
         result_count=lambda result: bool(result.evidence.name.strip()) + len(result.materials),
     ),
     Tool(
         name="lookup_planning_dependencies", version=1, roles=frozenset({"plan"}),
         reason="核对目标附近的依赖与掌握状态",
         input_model=DependencyQuery, output_model=PlanningEvidence,
-        handler=study_data_query("planning-dependencies"),
+        handler=data_query("planning-dependencies"),
         result_count=lambda result: len(result.dependencies),
     ),
 )
-_slots = BoundedSemaphore(8)
 
 
-def study_tool_timeout():
-    try:
-        seconds = float(os.getenv("STUDY_TOOL_TIMEOUT_MS", "4000")) / 1000
-    except ValueError:
-        return 4.0
-    return max(0.001, seconds) if isfinite(seconds) else 4.0
-
-
-class StudyToolHarness:
+class StudyToolHarness(ReadTools):
     def __init__(self, role, capability, base_url, time_zone="UTC"):
-        self._executor = ToolExecutor(
-            REGISTRY, role, StudyDataContext(base_url.rstrip("/"), capability, time_zone),
-            max_calls=1, timeout=study_tool_timeout(), slots=_slots,
-        )
-
-    def lookup(self, tool, text):
-        arguments = text.model_dump() if isinstance(text, BaseModel) else {"text": text}
-        return self._executor.execute(tool, arguments)
+        super().__init__(REGISTRY, role, capability, base_url, time_zone)
 
 
 def run(req, provider, capability):

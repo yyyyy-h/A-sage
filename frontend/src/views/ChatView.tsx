@@ -1,3 +1,4 @@
+import { ContextReport } from '../components/ContextReport';
 import { ThinkingIcon, ProgressTimeline, formatDuration } from '../components/ProgressTimeline';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, Check, FolderOpen, ListTree, Paperclip, Plus } from 'lucide-react';
@@ -138,8 +139,9 @@ const dialogueStages: Record<DialogueStage, { label: string; detail: string }> =
   read_notes: { label: '核对笔记原文', detail: '读取相关笔记中的原文片段。' },
   search_library: { label: '搜索知识库', detail: '查找与问题相关的文件和页码。' },
   read_library: { label: '读取知识库文件', detail: '核对附件、文档原文或页面图片。' },
+  search_context: { label: '查找相关记录', detail: '查找已确认的记忆、授权笔记或历史对话。' },
   lookup_prerequisite: { label: '查询前置概念', detail: '在知识图谱里查询当前卡点的前置关系。' },
-  compression: { label: '整理早期对话', detail: '提取可以回查原话的学习线索。' },
+  compression: { label: '整理早期对话', detail: '整理可以回查原话的对话线索。' },
 };
 
 const thinkingLabel = '正在思考';
@@ -218,7 +220,7 @@ const duration = (value: unknown): value is number =>
 
 const toolTimingLabels: Record<string, string> = {
   web_search: '网页检索', search_notes: '笔记检索', read_note_pages: '笔记原文', lookup_prerequisite: '前置概念查询',
-  search_library: '知识库检索', read_library: '知识库原文',
+  search_context: '相关记录检索', search_library: '知识库检索', read_library: '知识库原文',
 };
 
 function toolResultLabel(tool: { tool: string; status?: string; resultCount?: number }) {
@@ -335,7 +337,7 @@ const STUDY_STAGE: Record<string, string> = {
 };
 
 /**
- * 聊天式学习界面。
+ * 普通对话与已有学习会话。
  *
  * 流程：说"我想学 X" → Agent 排路径 → 你点头 → 自动建图入队 → 逐个讲解/复述/判定。
  * 聊天是外壳；预算、未定义词、强制停滞仍由 Java 内核独立执行。
@@ -1251,7 +1253,7 @@ export default function ChatView({
 
   const placeholder =
     finished || session === null
-      ? '直接提问，或说「我想学线程」'
+      ? '说说你的想法，或直接提问'
       : status === 'explained'
         ? '直接提问、复述，或说「帮我记笔记」'
         : status === 'judging'
@@ -1263,7 +1265,7 @@ export default function ChatView({
               : '输入「讲」让 Agent 开始讲解';
 
   const title = term?.names.find((name) => name.kind === 'canonical')?.display
-    ?? conversationTitle ?? restoredTitle ?? '概念学习';
+    ?? conversationTitle ?? restoredTitle ?? '新对话';
   const streamingReply = preview.trim() ? (
     <>
       {revisingPreview && <p className="msg-meta" role="status">正在校订，下面是上一稿预览</p>}
@@ -1290,7 +1292,7 @@ export default function ChatView({
 
       <div className="chat-scroll" ref={scrollRef} onScroll={updateScrollPosition}
            tabIndex={0} aria-label="对话消息" role="region">
-        {restoring && <p className="muted">正在恢复学习对话…</p>}
+        {restoring && <p className="muted">正在恢复对话…</p>}
         {restoreError !== null && <p className="error" role="alert">{restoreError}</p>}
         {noteSource !== null && (
           <div className="msg msg-source">
@@ -1304,9 +1306,9 @@ export default function ChatView({
         )}
         {!restoring && msgs.length === 0 && noteSource === null && (
           <div className="chat-intro">
-            <h2>你想学点什么？</h2>
+            <h2>今天想聊点什么？</h2>
             <p>
-              输入一个想学的概念。确认学习路径后，就可以开始讲解和复述。
+              聊聊最近发生的事，或者一起理清一个想法。
             </p>
           </div>
         )}
@@ -1477,6 +1479,7 @@ export default function ChatView({
               )}
               <div className={`msg-body ${m.kind === 'system' && m.tone !== undefined ? `tone-${m.tone}` : ''}`}>
                 {m.kind === 'agent' && m.progress !== undefined && <CompletedProgress progress={m.progress} usage={m.usage} />}
+                {m.kind === 'agent' && <ContextReport calls={m.usage} />}
                 {m.kind === 'system' ? (
                   <div className="msg-system">{m.text}</div>
                 ) : m.kind === 'agent' ? (
@@ -1639,7 +1642,7 @@ export default function ChatView({
           <textarea
             ref={composerRef}
             rows={1}
-            aria-label="学习消息"
+            aria-label="消息输入"
             value={input}
             placeholder={planNextMessage ? '输入想规划的学习主题' : placeholder}
             onChange={(e) => setInput(e.target.value)}

@@ -276,3 +276,32 @@ button.profile-settings-row {
 @media (prefers-reduced-motion: reduce) {
   .profile-refreshing { animation: none; }
 }
+
+.recent-situation { margin-bottom: 22px; padding: clamp(14px, 2vw, 24px); border: 1px solid var(--border); border-radius: 18px; }
+.recent-situation header { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.recent-situation h2 { font-size: 17px; margin: 0; }
+.recent-situation header button { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.recent-situation :is(small, summary, [role="status"]) { color: var(--muted); font-size: 12px; }
+.situation-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; margin: 14px 0; }
+.situation-grid article { --tone: #6687cd; padding: 16px; border-radius: 12px; overflow-wrap: anywhere; background: color-mix(in srgb, var(--tone) 9%, var(--surface)); }
+.situation-grid [data-kind="open"] { --tone: #d49b45; }
+.situation-grid [data-kind="change"] { --tone: #389886; }
+.situation-grid [data-kind="tension"] { --tone: #ae77b6; }
+.situation-grid h3 { margin: 0; font-size: 14px; }
+.situation-grid h3::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 8px; background: var(--tone); border-radius: 50%; }
+.situation-grid p, .situation-grid blockquote { font-size: 14px; line-height: 1.75; margin: 10px 0 4px; }
+.situation-grid summary { cursor: pointer; width: fit-content; }
+.situation-grid blockquote { padding-left: 10px; border-left: 2px solid var(--tone); }
+
+.profile-entry .profile-knowledge {
+  --tone: #6489bf;
+  padding: 2px 8px;
+  border-radius: 6px;
+  color: color-mix(in srgb, var(--tone) 52%, currentColor);
+  background: color-mix(in srgb, var(--tone) 13%, transparent);
+}
+.profile-knowledge[data-kind="user_confirmed"] { --tone: #25977b; }
+.profile-knowledge:is([data-kind="inference"], [data-kind="clue"]) { --tone: #bb7827; }
+.profile-knowledge[data-kind="legacy"] { --tone: #858999; }
+.profile-versions summary { cursor: pointer; }
+.profile-versions time { font-variant-numeric: tabular-nums; }

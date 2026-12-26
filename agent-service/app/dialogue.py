@@ -9,11 +9,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .contract import (DeclaredTerm, LearningIntent, LearningPreferences, MechanismStep, NodeCorrection, NodeUnderstanding, PreferenceSignal,
                        RecentTurn, ReturnPoint, TeachingTask)
+from .context_search import ContextSearch
+from .agent_loop import Finish, Read, run_loop
 from .harness import Harness, Invocation
 from .provider import LlmProvider
-from .prompts import NODE_VERSION
-from .service import _extract_json
-from .tool_harness import NoteData, NoteQuery, NoteReadQuery
+from .prompts import GENERAL_VERSION, NODE_VERSION
+from .model_output import extract_json
+from .note_reads import NoteData, NoteQuery, NoteReadQuery
 from .web_search import WebQuery, WebReference
 
 PlanStep = Annotated[str, Field(min_length=1, max_length=200, pattern=r"\S")]
@@ -80,6 +82,7 @@ class FirstLesson(BaseModel):
 
 
 class DialogueRequest(BaseModel):
+    general: bool = Field(default=False, exclude=True)
     text: str = Field(min_length=1, max_length=5000)
     recent: list[DialogueTurn | RecentTurn] = Field(default_factory=list)
     previous: Discussion | None = None
@@ -94,9 +97,11 @@ class DialogueRequest(BaseModel):
     localDate: date | None = None
     timeZone: str = "UTC"
     nodeModel: NodeModelSettings | None = None
+    planningRules: list[Annotated[str, Field(max_length=180)]] = Field(default_factory=list, max_length=30)
+    situation: list[dict] = Field(default_factory=list, max_length=8)
     profilePool: list[dict] = Field(default_factory=list)
-    userMemory: list[dict] = Field(default_factory=list, max_length=40)
-    recentStatus: list[dict] = Field(default_factory=list, max_length=8)
+    userMemory: list[dict] = Field(default_factory=list, max_length=80)
+    recentStatus: list[dict] = Field(default_factory=list, max_length=16)
     profileEvidence: list[list[dict]] = Field(default_factory=list, exclude=True)
     personalNotesAvailable: bool = False
     firstLesson: FirstLesson | None = None
@@ -111,14 +116,17 @@ class PlanChange(BaseModel):
     goal: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"\S")
 
 
-class NodeReply(BaseModel):
+class ConversationReply(BaseModel):
     answer: str = Field(min_length=1, max_length=12000, pattern=r"\S")
     approach: str | None = Field(default=None, max_length=180)
-    local: NodeContext = Field(default_factory=NodeContext)
     change: PlanChange | None = None
     correction: NodeCorrection | None = None
-    preferenceSignal: PreferenceSignal | None = None
     memoryNoteIds: list[UUID] = Field(default_factory=list, max_length=3)
+
+
+class NodeReply(ConversationReply):
+    local: NodeContext = Field(default_factory=NodeContext)
+    preferenceSignal: PreferenceSignal | None = None
     newTerms: list[PlanStep] = Field(default_factory=list, max_length=5)
     resumeEvidence: str | None = Field(default=None, max_length=120)
     declaredTerms: list[DeclaredTerm] = Field(default_factory=list, max_length=2)
@@ -207,7 +215,7 @@ def _revise_frame(harness: Harness, request: DialogueRequest, frame: Discussion,
 def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: str,
           local: NodeContext | None, memory=None,
           understanding: NodeUnderstanding | None = None, note_search=None, prerequisite_search=None,
-          web_search=None, note_read=None, library=None):
+          web_search=None, note_read=None, library=None, context_search=None):
     recent, recalled, memory_trace = memory if memory else (
         [turn.model_dump(exclude={"id"}) for turn in request.recent], [], {})
     context = {"text": request.text, "discussion": frame.model_dump(mode="json"),
@@ -215,6 +223,10 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
                "local": local.model_dump() if local else None,
                "task": {"action": "answer", "focus": focus},
                "can_search_web": web_search is not None}
+    if request.general:
+        context.pop("local")
+    if request.general and context_search:
+        context["can_search_context"] = True
     if recalled:
         context["recalled"] = recalled
     if understanding:
@@ -226,6 +238,13 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
             context[key] = [{field: value for field, value in item.items()
                              if field not in {"messageId", "sourceVersion"}}
                             for item in items]
+    if request.general and request.planningRules:
+        context["planningRules"] = request.planningRules
+    if request.general and request.situation:
+        context["situation"] = request.situation
+    if request.general and request.recentStatus:
+        context["recent_status"] = [{**row, "sourceType": "dialogue" if src.get("messageId") else "record"}
+                                    for row, src in zip(context["recent_status"], request.recentStatus)]
     if request.profileEvidence:
         context["related_profile_evidence"] = {
             "instruction": "这些是有多条现行依据的画像线索。只在和当前任务相关时使用。日期和适用范围仍以原条目为准。",
@@ -273,7 +292,11 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
 
     def parse(raw, allow_lookup=False, allow_read=False):
         # Some providers emit real line breaks inside the Markdown answer string.
-        payload = _extract_json(raw, strict=False)
+        payload = extract_json(raw, strict=False)
+        if isinstance(payload, dict) and "searchContext" in payload:
+            if len(payload) != 1 or not context.get("can_search_context"):
+                raise ValueError("Context search unavailable")
+            return ContextSearch.model_validate(payload["searchContext"])
         if isinstance(payload, dict) and ("searchLibrary" in payload or "readLibrary" in payload):
             from .library_tools import LibraryRead, LibrarySearch
 
@@ -287,7 +310,7 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
                 raise ValueError("Note pages are unavailable")
             return NoteReadLookup.model_validate(payload)
         if isinstance(payload, dict) and "studyAction" in payload:
-            if not allow_lookup or request.firstLesson is not None:
+            if not allow_lookup or request.firstLesson is not None or trace is not None:
                 raise ValueError("Study action is unavailable")
             action = StudyAction.model_validate(payload)
             evidence = action.evidence.strip()
@@ -312,7 +335,7 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
                 raise ValueError("Study action is not supported by current phase or user evidence")
             return action
         if isinstance(payload, dict) and "searchNotes" in payload:
-            if not allow_lookup or not note_search:
+            if not allow_lookup or not context.get("can_search_notes"):
                 raise ValueError("Note search is unavailable or already used")
             lookup = NoteLookup.model_validate(payload)
             if (isinstance(lookup.searchNotes, NoteQuery) and lookup.searchNotes.scope == "personal"
@@ -320,11 +343,11 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
                 raise ValueError("No personal notebooks are enabled")
             return lookup
         if isinstance(payload, dict) and "web_search" in payload:
-            if not allow_lookup or not web_search:
+            if not allow_lookup or not context.get("can_search_web"):
                 raise ValueError("Web search is unavailable or already used")
             return WebLookup.model_validate(payload)
         if isinstance(payload, dict) and "lookupPrerequisite" in payload:
-            if not allow_lookup or not study_node or not prerequisite_search:
+            if not allow_lookup or not study_node or not context.get("can_lookup_prerequisite"):
                 raise ValueError("Prerequisite search is unavailable or already used")
             lookup = PrerequisiteLookup.model_validate(payload)
             learner_texts = [request.text, *(turn.text for turn in request.recent if turn.role == "you")]
@@ -339,7 +362,7 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
             if len(lesson.declaredTerms) > study_node.newTermsRemaining:
                 raise ValueError("First lesson exceeds new term budget")
             return lesson
-        if isinstance(payload, dict) and "preferenceSignal" in payload:
+        if not request.general and isinstance(payload, dict) and "preferenceSignal" in payload:
             try:
                 signal = PreferenceSignal.model_validate(payload.pop("preferenceSignal"))
                 if signal.grounded(request.text):
@@ -351,6 +374,11 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
                 NodeCorrection.model_validate(payload["correction"])
             except ValueError:
                 payload["correction"] = None
+        if request.general:
+            if isinstance(payload, dict):
+                if isinstance(payload.get("change"), dict) and payload["change"].get("kind") == "study":
+                    payload.pop("change")
+            return ConversationReply.model_validate(payload)
         reply = NodeReply.model_validate(payload)
         if "local" not in reply.model_fields_set:
             raise ValueError("Dialogue reply requires local context")
@@ -359,97 +387,111 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
     if harness.on_stage:
         harness.on_stage(f"context:{len(recent)}:{len(recalled)}")
 
-    def invoke_node(parser):
-        if library is None:
-            return harness.invoke("node", NODE_VERSION, context, parser, memory_trace=memory_trace)
-        from .library_tools import LibraryRead, LibrarySearch
+    version = GENERAL_VERSION if request.general else NODE_VERSION
 
-        while True:
-            reply = harness.invoke("node", NODE_VERSION, context, parser, memory_trace=memory_trace,
-                                   images=tuple(library.images))
-            if not isinstance(reply, (LibrarySearch, LibraryRead)):
-                return reply
+    from .library_tools import LibraryRead, LibrarySearch
+
+    materials, web_refs = [], []
+    data = trace = None
+
+    def observe(reply):
+        nonlocal data, trace, materials
+        if isinstance(reply, ContextSearch):
+            rows, info = harness.execute_tool("search_context", lambda: context_search(reply))
+            results = context.setdefault("context_results", [])
+            results.append({"query": reply.model_dump(), "status": info["status"], "records": rows})
+            context["can_search_context"] = len(results) < 4
+            context["can_search_web"] = False
+            return
+        if isinstance(reply, (LibrarySearch, LibraryRead)):
             tool = "search_library" if isinstance(reply, LibrarySearch) else "read_library"
-            if harness.on_stage:
-                harness.on_stage(tool)
-            evidence, trace = library.lookup(tool, reply)
-            harness.record_tool_result(tool, {**trace, "used": bool(evidence["pages"])})
-            context.setdefault("library_results", []).append(evidence)
+            result, info = harness.execute_tool(tool, lambda: library.lookup(tool, reply))
+            info["used"] = bool(result["pages"])
+            context.setdefault("library_results", []).append(result)
             context["can_use_library"] = library.remaining > 0
-
-    reply = invoke_node(lambda raw: parse(raw, True))
-    if not isinstance(reply, (NoteLookup, PrerequisiteLookup, WebLookup)):
-        return reply, [], [], None
-
-    context.update(can_search_notes=False, can_search_personal_notes=False, can_lookup_prerequisite=False, can_search_web=False)
-    if isinstance(reply, WebLookup):
-        if harness.on_stage:
-            harness.on_stage("web_search")
-        data, trace = web_search(reply.web_search)
-        hits = data.results if data else []
-        trace = {**trace, "used": bool(hits), "requestedCount": reply.web_search.count}
-        harness.record_tool_result("web_search", trace)
-        context["web_results"] = {"status": trace["status"], "results": [item.model_dump() for item in hits]}
-        answer = invoke_node(parse)
-        return answer, [], [WebReference(title=item.title, url=item.url) for item in hits], trace
-
-    if isinstance(reply, NoteLookup):
-        if harness.on_stage:
-            harness.on_stage("search_notes")
-        data, trace = note_search(reply.searchNotes)
-        if isinstance(reply.searchNotes, NoteQuery):
-            if reply.searchNotes.range:
-                trace["noteRange"] = reply.searchNotes.range.model_dump(mode="json")
-            if reply.searchNotes.count is not None:
-                trace["requestedCount"] = reply.searchNotes.count
-    else:
-        if harness.on_stage:
-            harness.on_stage("lookup_prerequisite")
-        data, trace = prerequisite_search(reply.lookupPrerequisite)
-    evidence = data.evidence if data and isinstance(reply, PrerequisiteLookup) else None
-    materials = data.materials if data else []
-    trace = {**trace, "used": bool(materials or evidence)}
-    if evidence and evidence.name:
-        trace["prerequisite"] = evidence.name
-    harness.record_tool_result("search_notes" if isinstance(reply, NoteLookup) else "lookup_prerequisite", trace)
-    context["note_search"] = {
-        "status": trace["status"],
-        "materials": [item.model_dump(include={"source", "text", "createdAt", "updatedAt", "noteId", "truncated", "summary"},
-                                      exclude_none=True) for item in materials],
-        "prerequisite": evidence.model_dump() if evidence else None,
-    }
-    if data and isinstance(data, NoteData):
-        context["note_search"]["hasMore"] = data.hasMore
-        if data.recentMemory:
-            context["note_search"]["recentMemory"] = data.recentMemory
-    if isinstance(lookup := trace.get("noteRange"), dict):
-        context["note_search"]["range"] = lookup
-    note_ids = {item.noteId for item in materials if item.noteId}
-    context["can_read_notes"] = bool(note_read and isinstance(reply, NoteLookup) and note_ids)
-    reply = invoke_node(lambda raw: parse(raw, allow_read=context["can_read_notes"]))
-    if isinstance(reply, NoteReadLookup):
-        if any(str(item.noteId) not in note_ids for item in reply.readNotes.notes):
-            context["note_pages"] = {"status": "invalid", "notes": []}
+            context["can_search_web"] = False
+            return
+        context["can_search_web"] = False
+        if isinstance(reply, WebLookup):
+            found, trace = harness.execute_tool("web_search", lambda: web_search(reply.web_search))
+            hits = found.results if found else []
+            trace.update(used=bool(hits), requestedCount=reply.web_search.count)
+            context["web_results"] = {"status": trace["status"], "results": [item.model_dump() for item in hits]}
+            web_refs.extend(WebReference(title=item.title, url=item.url) for item in hits)
+            if request.general:
+                return
+        context.update(can_search_notes=False, can_search_personal_notes=False, can_lookup_prerequisite=False)
+        if isinstance(reply, WebLookup):
+            return
+        if isinstance(reply, NoteReadLookup):
+            allowed = {item.noteId for item in materials if item.noteId}
+            if any(str(item.noteId) not in allowed for item in reply.readNotes.notes):
+                context["note_pages"] = {"status": "invalid", "notes": []}
+            else:
+                pages, info = harness.execute_tool("read_notes", lambda: note_read(reply.readNotes))
+                context["note_pages"] = {"status": info["status"],
+                                         "notes": pages.model_dump(mode="json")["notes"] if pages else []}
+            context["can_read_notes"] = False
+            return
+        if isinstance(reply, NoteLookup):
+            data, trace = harness.execute_tool("search_notes", lambda: note_search(reply.searchNotes))
+            if isinstance(reply.searchNotes, NoteQuery):
+                if reply.searchNotes.range:
+                    trace["noteRange"] = reply.searchNotes.range.model_dump(mode="json")
+                if reply.searchNotes.count is not None:
+                    trace["requestedCount"] = reply.searchNotes.count
         else:
-            if harness.on_stage:
-                harness.on_stage("read_notes")
-            pages, page_trace = note_read(reply.readNotes)
-            harness.record_tool_result("read_notes", page_trace)
-            context["note_pages"] = {"status": page_trace["status"],
-                                     "notes": pages.model_dump(mode="json")["notes"] if pages else []}
-        context["can_read_notes"] = False
-        reply = invoke_node(parse)
+            data, trace = harness.execute_tool("lookup_prerequisite", lambda: prerequisite_search(reply.lookupPrerequisite))
+        evidence = data.evidence if data and isinstance(reply, PrerequisiteLookup) else None
+        materials = data.materials if data else []
+        trace["used"] = bool(materials or evidence)
+        if evidence and evidence.name:
+            trace["prerequisite"] = evidence.name
+        context["note_search"] = {
+            "status": trace["status"],
+            "materials": [item.model_dump(include={"source", "text", "createdAt", "updatedAt", "noteId", "truncated", "summary"},
+                                          exclude_none=True) for item in materials],
+            "prerequisite": evidence.model_dump() if evidence else None,
+        }
+        if data and isinstance(data, NoteData):
+            context["note_search"]["hasMore"] = data.hasMore
+            if data.recentMemory:
+                context["note_search"]["recentMemory"] = data.recentMemory
+        if isinstance(lookup := trace.get("noteRange"), dict):
+            context["note_search"]["range"] = lookup
+        note_ids = {item.noteId for item in materials if item.noteId}
+        context["can_read_notes"] = bool(note_read and isinstance(reply, NoteLookup) and note_ids)
+
+    def decide(remaining):
+        if request.general:
+            context["remaining_reads"] = remaining
+        def parser(raw):
+            return parse(raw, request.general or trace is None, context.get("can_read_notes", False))
+
+        options = {"images": tuple(library.images)} if library is not None else {}
+        reply = harness.invoke("node", version, context, parser, memory_trace=memory_trace, **options)
+        if isinstance(reply, (ContextSearch, LibrarySearch, LibraryRead, NoteLookup, NoteReadLookup, PrerequisiteLookup, WebLookup)):
+            return Read(type(reply).__name__ + reply.model_dump_json(), lambda: observe(reply))
+        return Finish(reply)
+
+    def stop(reason):
+        if not request.general:
+            raise ValueError("Tool loop stopped: " + reason)
+        message = {"timeout": "本轮检索超时", "limit": "已达到本轮检索上限", "duplicate": "已停止重复检索"}
+        return ConversationReply(answer=message[reason] + "。请缩小查询范围后再试。")
+
+    reply = run_loop(decide, stop, max_reads=8)
     references = [{"noteId": item.noteId, "title": item.source} for item in materials if item.noteId]
-    if isinstance(data, NoteData) and isinstance(reply, NodeReply):
+    if isinstance(data, NoteData) and isinstance(reply, ConversationReply):
         chosen = {str(note) for note in reply.memoryNoteIds}
         references.extend({"noteId": item["noteId"], "title": item["noteTitle"]}
                           for item in data.recentMemory if item.get("noteId") in chosen and item.get("noteTitle"))
-    return reply, references, [], trace
+    return reply, references, web_refs, trace
 
 
 def respond(request: DialogueRequest, provider: LlmProvider, harness: Harness | None = None,
             load_memory=None, understanding: NodeUnderstanding | None = None, note_search=None,
-            prerequisite_search=None, web_search=None, note_read=None, library=None) -> DialogueResult:
+            prerequisite_search=None, web_search=None, note_read=None, library=None, context_search=None) -> DialogueResult:
     harness = harness or Harness(provider, request.requestId)
     previous = request.previous if request.previous and not request.previous.resolved else None
     formal = request.studyNode is not None and request.studyNode.phase != "discussion"
@@ -466,7 +508,7 @@ def respond(request: DialogueRequest, provider: LlmProvider, harness: Harness | 
         frame.focus or "结合用户本轮表达回应当前卡点。",
         request.nodeContext if previous else None,
         load_memory() if load_memory else None, understanding if previous else None,
-        note_search, prerequisite_search, web_search, note_read, library,
+        note_search, prerequisite_search, web_search, note_read, library, context_search,
     )
     if isinstance(reply, StudyAction):
         harness.outcome = "workflow"
@@ -482,8 +524,8 @@ def respond(request: DialogueRequest, provider: LlmProvider, harness: Harness | 
         harness.outcome = "first_lesson"
         return DialogueResult(action="reply", answer=reply.answer.strip(), declaredTerms=reply.declaredTerms,
                               materialReferences=references, webReferences=web_references, toolTrace=tool_trace)
-    local = reply.local
-    signal = reply.preferenceSignal
+    local = reply.local if isinstance(reply, NodeReply) else None
+    signal = reply.preferenceSignal if isinstance(reply, NodeReply) else None
     correction = reply.correction
     if correction:
         quote = correction.evidence.strip()
@@ -517,7 +559,7 @@ def respond(request: DialogueRequest, provider: LlmProvider, harness: Harness | 
             frame = updated
             outcome = "replanned"
     harness.outcome = outcome
-    if correction:
+    if correction and local is not None:
         local = local.model_copy(update={"confusion": correction.blocker})
     new_terms = []
     if formal and request.studyNode:
@@ -525,8 +567,8 @@ def respond(request: DialogueRequest, provider: LlmProvider, harness: Harness | 
         new_terms = [name for name in dict.fromkeys(reply.newTerms)
                      if name.casefold() != known_name and name in reply.answer][:request.studyNode.newTermsRemaining]
     return DialogueResult(action="reply", answer=reply.answer.strip(), approach=reply.approach,
-                          discussion=frame, nodeContext=local,
+                          discussion=frame, nodeContext=None if request.general else local,
                           resetNode=reset_node, correction=correction, preferenceSignal=signal,
                           materialReferences=references, webReferences=web_references, toolTrace=tool_trace, newTerms=new_terms,
-                          resumeEvidence=reply.resumeEvidence,
+                          resumeEvidence=reply.resumeEvidence if isinstance(reply, NodeReply) else None,
                           expandedPrerequisite=tool_trace.get("prerequisite") if tool_trace else None)

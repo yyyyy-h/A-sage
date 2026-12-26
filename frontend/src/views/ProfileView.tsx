@@ -1,3 +1,4 @@
+import RecentSituation from './RecentSituation';
 import ChoiceMenu from '../components/ChoiceMenu';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
@@ -15,7 +16,7 @@ const kinds: Record<MemoryKind, string> = {
 };
 
 const groups = [
-  { id: 'long-term', title: '长期画像', icon: UserRound, description: '已确认的偏好、兴趣与行为倾向', empty: '还没有已确认的长期画像。' },
+  { id: 'long-term', title: '长期画像', icon: UserRound, description: '偏好、兴趣与行为倾向，标明确认方式', empty: '还没有已确认的长期画像。' },
   { id: 'recent', title: '近期状态', icon: Clock3, description: '有日期的近况、进展与约束', empty: '还没有近期状态。' },
   { id: 'preliminary', title: '初步判断', icon: MessageSquare, description: '来自对话的线索，可随时纠正', empty: '还没有初步判断。' },
   { id: 'candidates', title: '待确认', icon: Inbox, description: 'Agent 整理的记忆，等你确认', empty: '没有待确认的记忆。' },
@@ -132,6 +133,12 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
 
   function renderEntry(entry: MemoryEntry) {
     const { sourceNoteId, conversationId } = entry;
+    const versions = settings?.versions?.[entry.id] ?? [];
+    const knowledge = entry.knowledge ?? 'legacy';
+    const label = {
+      user_confirmed: '本人确认', note_observation: '笔记观察', dialogue_observation: '对话记录',
+      inference: '待验证推断', clue: '待确认线索', legacy: '确认方式未知',
+    }[knowledge];
     const showConversationLink = conversationId && !entry.profileTopic;
     const Icon = sourceNoteId ? BookOpen : conversationId ? MessageSquare : entry.kind === 'recent' ? Clock3 : UserRound;
     const source = sourceNoteId ? entry.sourceNoteTitle ?? '来源笔记' : '来源对话';
@@ -142,13 +149,16 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
           <div className="profile-entry-meta">
             <span>{entry.profileTopic || kinds[entry.kind]}</span>
             <time dateTime={entry.observedOn}>{entry.observedOn}</time>
-            {entry.automatic && <span>从笔记更新</span>}
-            {entry.profileTopic ? <span>从对话推断</span> :
-              entry.sourceMessageId && !conversationId && <span>来自对话</span>}
+            <span className="profile-knowledge" data-kind={knowledge}>{label}</span>
             {entry.superseded ? <span>已被后续状态更新</span> :
               entry.expiresOn && <span>有效至 <time dateTime={entry.expiresOn}>{entry.expiresOn}</time></span>}
           </div>
           <p>{entry.content}</p>
+          {versions.length > 0 && <details className="profile-versions">
+            <summary>查看过去的 {versions.length} 版判断</summary>
+            <small>仅供回看，不参与当前回答</small>
+            {versions.map(v => <blockquote key={v.id}><time dateTime={v.observedOn}>{v.observedOn}</time> · {v.content}</blockquote>)}
+          </details>}
           {entry.evidence && <blockquote>{entry.evidence}</blockquote>}
           {!!entry.profileSources?.length && <details>
             <summary>查看 {entry.profileSources.length} 条对话依据</summary>
@@ -220,6 +230,7 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
               ))}
             </div>
 
+            <RecentSituation revision={settings} />
             <div className="profile-workbench" ref={listPanel}>
               <nav className="profile-filters" aria-label="画像分类">
                 <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>

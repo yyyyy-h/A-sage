@@ -1,5 +1,7 @@
 package com.notesagent.api;
 
+import com.notesagent.agent.ToolHarness;
+import com.notesagent.agent.ToolHarness.Tool;
 import com.notesagent.study.StudyDataAccess;
 import com.notesagent.library.LibraryAccess;
 import com.notesagent.library.LibraryFiles;
@@ -21,6 +23,8 @@ import org.springframework.http.ResponseEntity;
 @RestController
 @RequestMapping("/internal/study-data")
 public class StudyDataController {
+    private final ToolHarness dialogue = new ToolHarness(ToolHarness.Scope.DIALOGUE);
+    private final ToolHarness teaching = new ToolHarness(ToolHarness.Scope.TEACHING);
     public static final String CAPABILITY = "X-Study-Data-Capability";
     public record Query(@NotBlank @Size(max = 200) String text) {}
     public record NoteDateQuery(java.time.LocalDate startDate, java.time.LocalDate endDate,
@@ -41,44 +45,44 @@ public class StudyDataController {
 
     @PostMapping("/library/attachments")
     public java.util.List<LibraryFiles.File> libraryAttachments(@RequestHeader(LibraryAccess.HEADER) String capability) {
-        return library.attachments(capability);
+        return dialogue.read(Tool.LIBRARY, () -> library.attachments(capability));
     }
 
     @PostMapping("/library/search")
     public java.util.List<LibraryFiles.Page> librarySearch(@RequestHeader(LibraryAccess.HEADER) String capability,
                                                           @Valid @RequestBody Query query) {
-        return library.search(capability, query.text());
+        return dialogue.read(Tool.LIBRARY, () -> library.search(capability, query.text()));
     }
 
     @PostMapping("/library/read")
     public java.util.List<LibraryFiles.Page> libraryRead(@RequestHeader(LibraryAccess.HEADER) String capability,
                                                         @Valid @RequestBody LibraryRead read) {
-        return library.read(capability, read.fileId(), read.page(), read.count());
+        return dialogue.read(Tool.LIBRARY, () -> library.read(capability, read.fileId(), read.page(), read.count()));
     }
 
     @PostMapping("/library/image")
     public ResponseEntity<byte[]> libraryImage(@RequestHeader(LibraryAccess.HEADER) String capability,
                                                @Valid @RequestBody LibraryRead read) {
-        var content = library.renderSource(capability, read.fileId());
+        var content = dialogue.read(Tool.LIBRARY, () -> library.renderSource(capability, read.fileId()));
         return ResponseEntity.ok().contentType(MediaType.parseMediaType(content.mime())).body(content.bytes());
     }
 
     @PostMapping("/library/document")
     public java.util.List<LibraryFiles.DocumentPage> libraryDocument(@RequestHeader(LibraryAccess.HEADER) String capability,
                                                                     @Valid @RequestBody LibraryRead read) {
-        return library.document(capability, read.fileId(), read.page());
+        return dialogue.read(Tool.LIBRARY, () -> library.document(capability, read.fileId(), read.page()));
     }
 
     @PostMapping("/prerequisite")
     public StudyDataAccess.PrerequisiteData prerequisite(@RequestHeader(CAPABILITY) String capability,
                                                           @Valid @RequestBody Query query) {
-        return data.prerequisite(capability, query.text());
+        return teaching.read(Tool.PREREQUISITES, () -> data.prerequisite(capability, query.text()));
     }
 
     @PostMapping("/planning-dependencies")
     public StudyDataAccess.PlanningData planning(@RequestHeader(CAPABILITY) String capability,
                                                  @Valid @RequestBody Query query) {
-        return data.planning(capability, query.text());
+        return teaching.read(Tool.PREREQUISITES, () -> data.planning(capability, query.text()));
     }
 
     @PostMapping("/notes")
@@ -94,14 +98,14 @@ public class StudyDataController {
         }
         var range = dates == null ? null : com.notesagent.embedding.NoteDateRange.parse(
                 dates.startDate(), dates.endDate(), dates.field(), dates.timeZone());
-        return data.notes(capability, query.text(), range, query.count(), personal,
-                personal ? dates.endDate().minusDays(1) : null, personal ? dates.startDate() : null);
+        return dialogue.read(Tool.NOTES, () -> data.notes(capability, query.text(), range, query.count(), personal,
+                personal ? dates.endDate().minusDays(1) : null, personal ? dates.startDate() : null));
     }
 
     @PostMapping("/notes/read")
     public java.util.Map<String, java.util.List<StudyDataAccess.NotePage>> readNotes(@RequestHeader(CAPABILITY) String capability,
                                                               @Valid @RequestBody NoteReads request) {
-        return java.util.Map.of("notes", data.readNotes(capability, request.notes().stream().map(note ->
-                new StudyDataAccess.NoteRead(note.noteId(), note.offset(), note.focus())).toList()));
+        return dialogue.read(Tool.NOTES, () -> java.util.Map.of("notes", data.readNotes(capability, request.notes().stream().map(note ->
+                new StudyDataAccess.NoteRead(note.noteId(), note.offset(), note.focus())).toList())));
     }
 }

@@ -6,7 +6,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import tool_harness
+from app import data_gateway, tool_harness
+from app.note_reads import NoteReads
 from app.contract import AgentRequest
 from app.dialogue import DialogueRequest, Discussion, StudyNodeFacts, respond
 from app.harness import Harness
@@ -113,8 +114,8 @@ def test_dialogue_node_searches_notes_before_answering(monkeypatch, available, f
             "materials": [{"source": "并发笔记", "text": "任务共用资源", "noteId": note_id}],
         })
 
-    monkeypatch.setattr(tool_harness.httpx, "post", post)
-    tools = tool_harness.StudyToolHarness("dialogue_node", "opaque", "http://test")
+    monkeypatch.setattr(httpx, "post", post)
+    tools = NoteReads("opaque", "http://test")
     query = "进程资源" if count is None else {"text": "进程资源", "count": count}
     model = Model({"searchNotes": query},
                   {"answer": "这就是本轮答案。", "local": {}})
@@ -173,9 +174,9 @@ def test_dialogue_can_consult_authorized_notes_for_more_than_advice(monkeypatch,
                                    "text": "笔记开头", "truncated": True, "summary": "笔记后半有新的近况"}]}
         return httpx.Response(200, request=httpx.Request("POST", url), json=data)
 
-    monkeypatch.setattr(tool_harness.httpx, "post", post)
-    tools = tool_harness.StudyToolHarness("dialogue_node", "opaque", "http://test")
-    reader = tool_harness.StudyToolHarness("dialogue_node", "opaque", "http://test")
+    monkeypatch.setattr(httpx, "post", post)
+    tools = NoteReads("opaque", "http://test")
+    reader = NoteReads("opaque", "http://test")
     model = Model({"searchNotes": {"scope": "personal", "range": {
                       "startDate": "2026-11-27", "endDate": "2026-12-04", "field": "created"}}},
                   {"readNotes": {"notes": [{"noteId": note_id, "offset": 1500}]}},
@@ -212,12 +213,12 @@ def test_dialogue_date_only_note_search_passes_calendar_and_timestamps(monkeypat
             "createdAt": "2026-11-30T16:00:00Z", "updatedAt": "2026-12-01T04:00:00Z",
         }]})
 
-    monkeypatch.setattr(tool_harness.httpx, "post", post)
+    monkeypatch.setattr(httpx, "post", post)
     req = DialogueRequest(text="我今天都写了什么笔记", localDate="2026-12-01", timeZone="Asia/Shanghai",
                           studyNode=StudyNodeFacts(name="线程", phase="explained"))
     model = Model({"searchNotes": {"range": dates}},
                   {"answer": "查到了当日笔记。", "approach": "按创建日期归纳。", "local": {}})
-    harness = tool_harness.StudyToolHarness("dialogue_node", "opaque", "http://test", req.timeZone)
+    harness = NoteReads("opaque", "http://test", req.timeZone)
     stages = []
     result = respond(req, model, Harness(model, on_stage=stages.append),
                      note_search=lambda query: harness.lookup("search_notes", query))
@@ -268,7 +269,7 @@ def test_node_harness_runs_one_grounded_lookup_and_returns_to_the_question(monke
                          "status": "confirmed", "relations": []},
             "materials": [],
         })
-    monkeypatch.setattr(tool_harness.httpx, "post", post)
+    monkeypatch.setattr(httpx, "post", post)
     model = Model({"answer": "首答", "new_terms": [], "lookup_prerequisite": "进程",
                    "learning_diagnosis": {"kind": "prerequisite_gap", "evidence": "不明白进程", "stuck_at": "前置"}},
                   {"answer": "看过前置后回到原问题。", "new_terms": []})
@@ -291,7 +292,7 @@ def test_planning_uses_dependency_progress_and_retains_valid_first_plan_on_timeo
             "goal": "线程", "terms": [{"name": "进程", "status": "confirmed"}],
             "dependencies": [{"from": "进程", "to": "线程", "type": "prerequisite"}],
         })
-    monkeypatch.setattr(tool_harness.httpx, "post", post)
+    monkeypatch.setattr(httpx, "post", post)
     model = Model(plan, plan)
     result = tool_harness.run(request("plan"), model, "opaque")
     assert result.status == "ok" and result.tool_trace["used"] and result.baseline_plan
@@ -301,7 +302,7 @@ def test_planning_uses_dependency_progress_and_retains_valid_first_plan_on_timeo
 
     def timeout(*args, **kwargs):
         raise httpx.ReadTimeout("simulation")
-    monkeypatch.setattr(tool_harness.httpx, "post", timeout)
+    monkeypatch.setattr(httpx, "post", timeout)
     model = Model(plan)
     result = tool_harness.run(request("plan"), model, "opaque")
     assert result.status == "ok" and result.tool_trace["status"] == "timeout" and not result.tool_trace["used"]
@@ -317,7 +318,7 @@ def test_registry_denies_unknown_and_cross_role_tools_without_spending_the_budge
             "materials": [],
         })
 
-    monkeypatch.setattr(tool_harness.httpx, "post", post)
+    monkeypatch.setattr(httpx, "post", post)
     harness = tool_harness.StudyToolHarness("ask", "opaque", "http://test")
     for tool in ("missing", "lookup_planning_dependencies"):
         assert harness.lookup(tool, "进程")[1]["status"] == "denied"
@@ -331,21 +332,21 @@ def test_invalid_tool_input_never_reaches_transport(monkeypatch, invalid):
     def unexpected(*args, **kwargs):
         pytest.fail("Invalid input reached the transport")
 
-    monkeypatch.setattr(tool_harness.httpx, "post", unexpected)
+    monkeypatch.setattr(httpx, "post", unexpected)
     harness = tool_harness.StudyToolHarness("ask", "opaque", "http://test")
     assert harness.lookup("lookup_prerequisite", invalid)[1]["status"] == "invalid"
     assert harness.lookup("lookup_prerequisite", "进程")[1]["status"] == "budget_exhausted"
 
 
 def test_malformed_tool_result_is_discarded_and_releases_capacity(monkeypatch):
-    monkeypatch.setattr(tool_harness, "_slots", BoundedSemaphore(1))
+    monkeypatch.setattr(data_gateway, "_slots", BoundedSemaphore(1))
     monkeypatch.setenv("STUDY_TOOL_TIMEOUT_MS", "nan")
 
     def post(url, **kwargs):
         assert kwargs["timeout"] == 4.0
         return httpx.Response(200, request=httpx.Request("POST", url), json={"unexpected": True})
 
-    monkeypatch.setattr(tool_harness.httpx, "post", post)
+    monkeypatch.setattr(httpx, "post", post)
     for _ in range(2):
         harness = tool_harness.StudyToolHarness("ask", "opaque", "http://test")
         data, trace = harness.lookup("lookup_prerequisite", "进程")
@@ -357,8 +358,8 @@ def test_saturated_executor_skips_transport(monkeypatch):
         pytest.fail("Saturated tool executor reached the transport")
 
     slots = BoundedSemaphore(1)
-    monkeypatch.setattr(tool_harness, "_slots", slots)
-    monkeypatch.setattr(tool_harness.httpx, "post", unexpected)
+    monkeypatch.setattr(data_gateway, "_slots", slots)
+    monkeypatch.setattr(httpx, "post", unexpected)
     with slots:
         harness = tool_harness.StudyToolHarness("ask", "opaque", "http://test")
         assert harness.lookup("lookup_prerequisite", "进程")[1]["status"] == "busy"

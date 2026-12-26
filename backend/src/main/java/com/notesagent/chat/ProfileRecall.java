@@ -45,6 +45,10 @@ public class ProfileRecall {
                 // A temporary embedding outage must not prevent the dialogue from continuing.
             }
         }
+        return lexical(question, entries);
+    }
+
+    static List<UserMemory.Entry> lexical(String question, List<UserMemory.Entry> entries) {
         var words = pairs(question);
         return entries.stream().sorted(Comparator.comparingLong((UserMemory.Entry entry) ->
                 pairs(entry.content()).stream().filter(words::contains).count()).reversed()).toList();

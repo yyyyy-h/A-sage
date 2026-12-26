@@ -1,5 +1,7 @@
 package com.notesagent.notes;
 
+import com.notesagent.chat.MemoryWriter;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -107,13 +109,13 @@ class NotebookTest {
         assertThat(memoryJobs.read(staleJob).orElseThrow().body()).isEqualTo("这周晚上加班");
         notes.update(owner, note, "复盘", "晚上继续加班", "markdown");
         var today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
-        var signal = new NoteMemoryJobs.Signal("recent", "加班", "晚间无空", "晚上继续加班", today, today.plusDays(6), null);
+        var signal = new MemoryWriter.NoteSignal("recent", "加班", "晚间无空", "晚上继续加班", today, today.plusDays(6), null);
         memoryJobs.complete(staleJob, List.of(signal));
         assertThat(memory.confirmedRecent(owner, today)).isEmpty();
 
         var current = claimMemory(owner, note);
         memoryJobs.complete(current, List.of(signal,
-                new NoteMemoryJobs.Signal("preference", "举例", "喜欢先看例子", "喜欢先看例子", today, null, null)));
+                new MemoryWriter.NoteSignal("preference", "举例", "喜欢先看例子", "喜欢先看例子", today, null, null)));
         var active = memory.confirmedRecent(owner, today).getFirst();
         assertThat(active.sourceNoteId()).isEqualTo(note);
         assertThat(active.expiresOn()).isEqualTo(today.plusDays(6));
@@ -127,7 +129,7 @@ class NotebookTest {
 
         UUID followUp = UUID.randomUUID();
         notes.insert(followUp, owner, "隔天", "加班结束了", book, "markdown", "Asia/Shanghai");
-        var replacement = new NoteMemoryJobs.Signal("recent", "加班", "学习已恢复", "加班结束了", today,
+        var replacement = new MemoryWriter.NoteSignal("recent", "加班", "学习已恢复", "加班结束了", today,
                 today.plusDays(6), active.id());
         memoryJobs.complete(claimMemory(owner, followUp), List.of(replacement));
         assertThat(memory.confirmedRecent(owner, today)).extracting(UserMemory.Entry::content)
@@ -150,7 +152,7 @@ class NotebookTest {
         var revoked = claimMemory(owner, note);
         memory.setNote(owner, note, false);
         assertThat(memoryJobs.read(revoked)).isEmpty();
-        memoryJobs.complete(revoked, List.of(new NoteMemoryJobs.Signal("recent", "项目", "项目有进展", "项目有了进展",
+        memoryJobs.complete(revoked, List.of(new MemoryWriter.NoteSignal("recent", "项目", "项目有进展", "项目有了进展",
                 today, today.plusDays(6), null)));
         assertThat(memory.confirmedRecent(owner, today)).isEmpty();
         assertThat(memory.graphContext(owner)).isEmpty();

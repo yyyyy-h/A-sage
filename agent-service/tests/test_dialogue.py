@@ -7,7 +7,7 @@ from app.dialogue_memory import MemoryStoreError, prepare_node_memory
 from app.harness import Harness
 from app.prompts import NODE_VERSION, _read
 from app.provider import Completion
-from app.tool_harness import NoteData
+from app.note_reads import NoteData
 
 
 class Model:

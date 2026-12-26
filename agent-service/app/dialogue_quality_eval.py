@@ -16,7 +16,7 @@ from .dialogue_quality_cases import CASES, Case
 from .harness import Harness
 from .profile_analysis import DialogueAnalysisRequest, analyze_dialogue
 from .provider import DeepSeekProvider, LlmProvider, LlmUnavailable
-from .service import _extract_json
+from .model_output import extract_json
 
 class Decision(BaseModel):
     action: Literal["answer", "clarify", "study"]
@@ -48,7 +48,7 @@ def _legacy_plan(harness: Harness, previous: Discussion | None, text: str,
     sources = [text, *(turn.text for turn in recent if turn.role == "you")]
 
     def parse(raw):
-        decision = Decision.model_validate(_extract_json(raw))
+        decision = Decision.model_validate(extract_json(raw))
         evidence = decision.evidence.strip()
         if not evidence or not any(evidence in source for source in sources):
             raise ValueError("Missing learner evidence")
@@ -125,7 +125,7 @@ def _review(judge: LlmProvider, case: Case, artifacts: dict[str, Decision | Node
         return {}
 
     def parse(text):
-        raw = _extract_json(text)
+        raw = extract_json(text)
         if not isinstance(raw, dict) or set(raw) != groups.keys():
             raise ValueError("Incomplete grading groups")
         result = {}

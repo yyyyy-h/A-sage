@@ -33,34 +33,34 @@ record WorkspaceAction(String action, String title, LocalDate from, LocalDate to
 
     boolean query() { return "eventList".equals(action) || "taskList".equals(action); }
 
+    CalendarInsert newEvent() {
+        return new CalendarInsert(title, description, startsAt, endsAt);
+    }
+
     void validate() {
-        if (action == null || !Set.of("eventList","eventEdit","eventDelete","taskList","taskAdd","taskEdit","taskDelete","undo").contains(action)
+        if (action == null || !Set.of("eventList","eventAdd","eventEdit","eventDelete","taskList","taskAdd","taskEdit","taskDelete","undo").contains(action)
                 || (!query() && !action.equals("undo") && (title == null || title.isBlank()))
                 || (title != null && title.length() > 200) || (newTitle != null && (newTitle.isBlank() || newTitle.length() > 200))
                 || (description != null && description.length() > 2000)
                 || (status != null && !Set.of("todo","doing","done").contains(status))
                 || (estimatedMinutes != null && estimatedMinutes < 1)
+                || (clearDue && dueOn != null) || (clearEstimate && estimatedMinutes != null)
+                || (action.startsWith("event") && (status != null || dueOn != null || estimatedMinutes != null
+                    || clearDue || clearEstimate))
+                || (action.startsWith("task") && (originalStart != null || startsAt != null || endsAt != null))
+                || (action.endsWith("Add") && (from != null || to != null || originalStart != null || newTitle != null
+                    || clearDue || clearEstimate))
                 || (from != null && to != null && from.isAfter(to))
-                || (action.startsWith("event") && !query() && originalStart == null && from == null)
+                || (action.startsWith("event") && !query() && !action.equals("eventAdd") && originalStart == null && from == null)
                 || (action.equals("eventEdit") && startsAt == null && endsAt == null && newTitle == null && description == null)
                 || (action.equals("taskEdit") && status == null && newTitle == null && description == null
                     && estimatedMinutes == null && dueOn == null && !clearDue && !clearEstimate))
             throw new IllegalArgumentException();
     }
 
-    String run(JdbcTemplate sql, UUID owner, UUID turn) {
-        if (action.equals("undo")) return undo(sql, owner, null);
-        if (!query()) begin(sql, owner, turn);
+    List<Map<String,Object>> matches(JdbcTemplate sql, UUID owner) {
         boolean event = action.startsWith("event");
         String name = title == null ? "" : title.strip();
-        if (action.equals("taskAdd")) {
-            sql.update("""
-                    insert into app.workspace_tasks(id,owner_id,title,description,status,due_on,estimated_minutes)
-                    values(?,?,?,?,?,?,?)
-                    """, UUID.randomUUID(), owner, name, description == null ? "" : description,
-                    status == null ? "todo" : status, dueOn, estimatedMinutes);
-            return "已添加任务 · " + name;
-        }
         LocalDate end = to != null ? to : from;
         String limit = query() ? " limit 51" : " limit 6 for update";
         List<Map<String,Object>> rows;
@@ -79,6 +79,16 @@ record WorkspaceAction(String action, String title, LocalDate from, LocalDate to
                     and (?::text is null or status=?) order by due_on,created_at,id
                     """ + limit, owner,query(),name,name,from,from,end,end,query()?status:null,status);
         }
+        return rows;
+    }
+
+    String list(JdbcTemplate sql, UUID owner) {
+        if (!query()) throw new IllegalArgumentException();
+        return describeMatches(matches(sql, owner));
+    }
+
+    String describeMatches(List<Map<String,Object>> rows) {
+        boolean event = action.startsWith("event");
         if (rows.isEmpty()) return "没有找到匹配的" + (event ? "日程。" : "任务。");
         if (query() || rows.size() > 1) {
             String heading = query() ? (rows.size()>50 ? "仅列出前 50 项，请缩小查询范围。" : "找到 " + rows.size() + " 项。")
@@ -86,11 +96,25 @@ record WorkspaceAction(String action, String title, LocalDate from, LocalDate to
             return heading + "\n\n" + rows.stream().limit(query()?50:5).map(row -> "- " + describe(row,event))
                     .collect(Collectors.joining("\n"));
         }
-        var row = rows.getFirst();
+        throw new IllegalArgumentException();
+    }
+
+    String apply(JdbcTemplate sql, UUID owner, Map<String,Object> row) {
+        boolean event = action.startsWith("event");
+        if (action.equals("eventAdd")) return CalendarInsert.write(sql, owner, List.of(newEvent()));
+        if (action.equals("taskAdd")) {
+            var saved = sql.queryForMap("""
+                    insert into app.workspace_tasks(id,owner_id,title,description,status,due_on,estimated_minutes)
+                    values(?,?,?,?,?,?,?) returning *
+                    """, UUID.randomUUID(), owner, title.strip(), description == null ? "" : description,
+                    status == null ? "todo" : status, dueOn, estimatedMinutes);
+            return "已添加任务 · " + describe(saved, false);
+        }
         UUID id = (UUID)row.get("id");
         if (action.endsWith("Delete")) {
-            sql.update(event ? "delete from app.workspace_events where owner_id=? and id=?"
+            int removed = sql.update(event ? "delete from app.workspace_events where owner_id=? and id=?"
                     : "delete from app.workspace_tasks where owner_id=? and id=?",owner,id);
+            if (removed != 1) throw new IllegalStateException("Unexpected deletion count");
             return "已删除" + (event ? "日程" : "任务") + " · " + describe(row,event);
         }
         if (!event) {

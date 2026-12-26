@@ -1,3 +1,4 @@
+import { ContextReport } from '../components/ContextReport';
 import { api } from '../api/client';
 import type { Report } from './PlanningReview';
 import { ThinkingIcon, ProgressTimeline, formatDuration } from '../components/ProgressTimeline';
@@ -80,14 +81,15 @@ function ChiefProgress({ stages, active = false, writing = false }: {
     return () => window.clearInterval(timer);
   }, [active, startedAt]);
 
-  const steps = stages.map((step) => typeof step === 'string' ? { label: step, elapsedMs: null }
+  const report = stages.find(step => typeof step !== 'string' && step.text === '本轮上下文');
+  const steps = stages.filter(step => step !== report).map((step) => typeof step === 'string' ? { label: step, elapsedMs: null }
     : { label: step.text, detail: step.detail, elapsedMs: step.elapsedMs });
   const duration = steps.every(step => step.elapsedMs != null)
     ? formatDuration(steps.reduce((sum, step) => sum + (step.elapsedMs ?? 0), 0)) : null;
   const showWriting = writing && steps.at(-1)?.label !== '输出正文';
   const label = active ? '正在思考' : '已完成处理';
   return (
-    <details className={`chief-chat-progress thinking-summary${active ? ' thinking-progress' : ''}`}
+    <><details className={`chief-chat-progress thinking-summary${active ? ' thinking-progress' : ''}`}
       open={active} data-active={active}>
       <summary>
         {active ? <ThinkingIcon /> : <Check className="thinking-icon" aria-hidden="true" />}
@@ -97,6 +99,7 @@ function ChiefProgress({ stages, active = false, writing = false }: {
       {active && <span className="chief-progress-announcement" role="status">{steps.at(-1)?.label ?? '正在准备本轮回复'}</span>}
       <ProgressTimeline steps={steps} active={active} writing={showWriting} />
     </details>
+    {report && typeof report !== 'string' && <ContextReport detail={report.detail} />}</>
   );
 }
 
@@ -227,11 +230,11 @@ export default function ChiefChat({ onReview, discussion, planDiscussion, onClea
   const blocked = !!pending || loading || uploading || attachments.some(({ status }) => status !== 'ready');
   const proposal = discussion ? undefined : latestPlanProposal(turns.at(-1), planDiscussion);
 
-  async function send(mode: 'chat' | 'draft' | 'calendar' | 'undo' = 'chat', undoId?: string) {
+  async function send(mode: 'chat' | 'draft' | 'calendar' | 'undo' | 'confirm' = 'chat', undoId?: string, pendingId?: string) {
     const applyPlan = mode === 'calendar' || (mode === 'chat' && !replying && !!proposal && attachments.length === 0 && confirmsPlan(input));
     const updatePlan = mode === 'draft';
     const approved = applyPlan || (updatePlan && !input.trim() && !attachments.length) ? proposal : undefined;
-    const typed = input.trim();
+    const typed = pendingId ? "确认执行 " + pendingId.slice(0, 8) : input.trim();
     const text = undoId ? "撤销这次操作" : replying && typed && mode==='chat' ? '【复盘回应 '+replyTo+'】'+typed : typed || (applyPlan ? (proposal?.partial ? '确认局部调整' : '按这版安排更新当天日程。')
       : updatePlan ? '根据我们刚才讨论的安排更新当天草案。'
       : attachments.length ? '请阅读我附上的文件，并概括主要内容。' : '');
@@ -317,6 +320,9 @@ export default function ChiefChat({ onReview, discussion, planDiscussion, onClea
             <div className="chief-chat-answer">
               {!!turn.progress?.length && <ChiefProgress stages={turn.progress} />}
               <Markdown text={turn.answer} />
+              {turn.pending && turn.id === turns.at(-1)?.id && <button type="button" className="ghost chief-chat-plan-action"
+                disabled={blocked || replying || !!input.trim() || attachments.length > 0}
+                onClick={() => void send('confirm', undefined, turn.id)}>确认执行</button>}
               {turn.undoable && <button type="button" className="ghost chief-chat-plan-action"
                 disabled={blocked || !!input.trim() || attachments.length > 0}
                 onClick={() => void send('undo', turn.id)}>
