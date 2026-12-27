@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .contract import RecentTurn
 from .harness import Harness
+from .memory_signal import MemoryKind, distinct_signals, semantic_key
 from .prompts import PROFILE_ANALYSIS_ROLE
 from .provider import DeepSeekProvider, LlmProvider
 from .model_output import extract_json
@@ -47,7 +48,7 @@ class ProfileInference(BaseModel):
 class MemorySignal(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     basis: Literal["self_statement", "contextual_pattern", "contextual_clue"]
-    kind: Literal["preference", "constraint", "interest", "tendency", "recent"]
+    kind: MemoryKind
     content: str = Field(min_length=1, max_length=500)
     evidence: str = Field(min_length=2, max_length=240)
     explicit: bool = False
@@ -126,6 +127,15 @@ def analyze_dialogue(req: DialogueAnalysisRequest, provider: LlmProvider) -> Dia
                 reasons[reason] += 1
             else:
                 accepted.append(signal)
+        unique = distinct_signals(
+            accepted,
+            lambda s: (s.kind, semantic_key(s.kind, s.content), s.revises),
+            lambda s: (s.explicit, s.basis == "self_statement",
+                       len(s.inference.supporting) if s.inference else 0),
+        )
+        if len(unique) < len(accepted):
+            reasons["duplicate"] = len(accepted) - len(unique)
+        accepted = unique
         return DialogueAnalysisResult(memorySignals=accepted, diagnostics=AnalysisDiagnostics(
             proposed=len(proposals), accepted=len(accepted), rejected=sum(reasons.values()), reasons=dict(reasons)))
 

@@ -99,10 +99,8 @@ public class HttpTeachingClient {
         LocalDate today = LocalDate.now(zone);
         body.put("localDate", today.toString());
         body.put("timeZone", zone.getId());
-        var relevantMemory = userMemory.relevant(owner, today, name);
-        userMemory.addNodeContext(body, relevantMemory);
-        body.put("personalNotesAvailable", userMemory.hasPersonalNotebooks(owner)
-                || !userMemory.confirmedRecent(owner, today).isEmpty());
+        boolean hasRecent = userMemory.addTeachingContext(body, owner, today, name);
+        body.put("personalNotesAvailable", hasRecent || userMemory.hasPersonalNotebooks(owner));
         if (conversationId != null) {
             conversations.title(owner, conversationId)
                     .orElseThrow(() -> new ApiException(404, "CONVERSATION_NOT_FOUND", "对话不存在"));

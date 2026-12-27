@@ -176,7 +176,7 @@ public class DialogueService {
         boolean general = sessionId == null;
         var lastAnswer = messages.stream().filter(m -> "agent".equals(m.role())).reduce((a,b) -> b)
                 .map(m -> m.content().substring(0, Math.min(240, m.content().length()))).orElse("");
-        userMemory.addConversationContext(body, owner, today, text + " " + lastAnswer, general);
+        userMemory.addConversationContext(body, owner, today, text, general, lastAnswer);
         if (studyNode != null) {
             var facts = mapper.valueToTree(studyNode.facts());
             var node = (com.fasterxml.jackson.databind.node.ObjectNode) facts;
@@ -254,6 +254,7 @@ public class DialogueService {
              var grant = studyData.allowNotes(owner);
              var prerequisite = currentTerm == null ? null : studyData.allowPrerequisite(owner, currentTerm);
              var documents = library == null ? null : library.allow(owner, attachment.ids())) {
+            if (context != null) context.seed(body);
             String endpoint = general ? "/internal/dialogue" : "/internal/teaching/dialogue";
             var request = client.post().uri(endpoint + (progress == null ? "" : "/stream"))
                     .header("X-Owner-Id", owner.toString())

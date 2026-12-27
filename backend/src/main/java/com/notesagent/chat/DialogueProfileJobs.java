@@ -18,7 +18,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class DialogueProfileJobs {
     static final int MAX_ATTEMPTS = 5;
-    private static final Set<String> REASONS = Set.of("limit", "format", "current_quote", "basis",
+    private static final Set<String> REASONS = Set.of("limit", "format", "duplicate", "current_quote", "basis",
             "revision", "supporting_quote");
     private static final String SOURCE = """
             select conversation_id, content, created_at

@@ -243,6 +243,7 @@ public class ChiefOfStaffChat {
                 () -> progress.begin("输出正文", ""));
         progress.begin("组织回复", "根据本轮要求判断是否需要查询或操作任务和日历。");
         try (var lease = reads.open(owner, tools, java.time.ZoneId.of(zone == null ? "UTC" : zone))) {
+            lease.seed(context);
             model.streamComplete(prompt, mapper.writeValueAsString(context), new LlmClient.ContextStream() {
                 @Override public String readCapability() { return lease.key.toString(); }
                 @Override public void reading(String action) {

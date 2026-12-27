@@ -79,3 +79,21 @@ def test_profile_analysis_endpoints_require_gateway_and_account_key(monkeypatch,
     assert response.status_code == 200
     assert response.json()[result_field] == []
     assert calls == ["fake-account-key"]
+
+
+def test_verified_self_statement_wins_without_promoting_a_clue():
+    request = DialogueAnalysisRequest(text="今晚恢复学习了", sourceMessageId=uuid4())
+    clue = dict(kind="recent", basis="contextual_clue", content="晚上  学习。", evidence="恢复学习")
+    statement = dict(clue, basis="self_statement", content="晚上 学习", evidence=request.text)
+
+    class Model:
+        model = "test"
+
+        def complete(self, system, user):
+            return Completion(json.dumps({"memorySignals": [clue, statement, dict(statement, evidence="编造的")] }))
+
+    result = analyze_dialogue(request, Model())
+    assert result.diagnostics.reasons == {"current_quote": 1, "duplicate": 1}
+    assert len(result.memorySignals) == 1
+    assert result.memorySignals[0].basis == "self_statement"
+    assert result.memorySignals[0].evidence == request.text

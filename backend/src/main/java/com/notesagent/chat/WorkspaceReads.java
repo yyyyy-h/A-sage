@@ -25,6 +25,9 @@ public class WorkspaceReads {
     }
 
     final class Lease implements AutoCloseable {
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        void seed(Map<String,Object> input) { seen = EvidenceRefs.annotate(input); }
+
         final UUID key = UUID.randomUUID();
         final UUID owner;
         final ToolHarness tools;
@@ -94,11 +97,17 @@ public class WorkspaceReads {
         String text = query.text() == null ? "" : query.text().strip();
         if (text.length() < 2 || text.length() > 100 || query.source() == null)
             throw new ApiException(400, "INVALID_QUERY", "请输入 2 至 100 个字符的关键词");
-        return lease.tools.read(ToolHarness.Tool.CONTEXT, () -> switch (query.source()) {
+        var rows = lease.tools.read(ToolHarness.Tool.CONTEXT, () -> switch (query.source()) {
             case "memory" -> memory.searchConfirmed(owner, java.time.LocalDate.now(lease.zone), text);
             case "notes", "history" -> excerpts(lease, query.source(), text);
             default -> throw new ApiException(400, "INVALID_SOURCE", "不支持的检索来源");
         });
+        String kind = switch (query.source()) {
+            case "history" -> lease.dialogue ? "dialogue" : "chief";
+            case "notes" -> "note";
+            default -> "memory";
+        };
+        return EvidenceRefs.retrieved(rows, kind, lease.seen);
     }
 
     private List<Map<String,Object>> excerpts(Lease lease, String source, String text) {

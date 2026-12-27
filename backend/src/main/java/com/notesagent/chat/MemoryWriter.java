@@ -99,8 +99,9 @@ public class MemoryWriter {
                           then array_append(m.supporting_messages, excluded.source_message_id) else m.supporting_messages end,
                     state = excluded.state, confirmation_source = excluded.confirmation_source, observed_on = excluded.observed_on, expires_on = excluded.expires_on,
                     source_message_id = excluded.source_message_id, evidence = excluded.evidence, updated_at = now()
-                where m.confirmation_source is distinct from 'user' and (m.state = 'candidate' or (m.kind = 'recent' and m.state = 'confirmed'
-                    and excluded.state = 'confirmed' and excluded.observed_on >= m.observed_on))
+                where m.confirmation_source is distinct from 'user' and excluded.observed_on >= m.observed_on
+                    and (m.state = 'candidate' or (m.kind = 'recent' and m.state = 'confirmed'
+                    and excluded.state = 'confirmed'))
                     and excluded.source_message_id <> m.source_message_id
                     and not (excluded.source_message_id = any(m.supporting_messages))
                 """, UUID.randomUUID(), owner, kind, content, state, today, message, evidence, message, recent ? today.plusDays(6) : null));
@@ -140,7 +141,9 @@ public class MemoryWriter {
                         source_message_id, supporting_messages, profile_topic, profile_evidence)
                     select ?, ?, 'tendency', ?, 'candidate', ?, ?, array(
                         select cast(item->>'messageId' as uuid) from jsonb_array_elements(cast(? as jsonb)) item
-                    ), ?, cast(? as jsonb)
+                    ), ?, (select jsonb_agg(item || jsonb_build_object(
+                        'claimHash', encode(sha256(convert_to(cast(? as text), 'UTF8')), 'hex')) order by ord)
+                        from jsonb_array_elements(cast(? as jsonb)) with ordinality as evidence(item, ord))
                     where not exists (
                         select 1 from app.user_memory prior
                         where prior.owner_id = ? and prior.replaced_by is null
@@ -161,7 +164,7 @@ public class MemoryWriter {
                         ) retained), updated_at = now()
                     where not (excluded.source_message_id = any(m.supporting_messages))
                         and excluded.observed_on >= m.observed_on
-                    """, UUID.randomUUID(), owner, content, today, message, sourceJson, topic, sourceJson, owner, content, topic, topic, today);
+                    """, UUID.randomUUID(), owner, content, today, message, sourceJson, topic, content, sourceJson, owner, content, topic, topic, today);
         });
     }
 

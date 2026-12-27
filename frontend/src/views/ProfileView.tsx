@@ -6,10 +6,11 @@ import {
   MessageSquare, Plus, RefreshCw, Settings2, UserRound, X,
 } from 'lucide-react';
 import {
-  getUserMemory, listNotebooks, listNotes, removeUserMemory, saveUserMemory, setAutomaticMemoryNotebook, setPersonalNotebook,
+  getUserMemory, keepPreviousMemory, listNotebooks, listNotes, removeUserMemory, saveUserMemory, setAutomaticMemoryNotebook, setPersonalNotebook,
   type MemoryEntry, type MemoryInput, type MemoryKind, type Notebook, type NoteItem, type UserMemorySettings,
 } from '../api/client';
 import './profile.css';
+import ProfileGalaxy from './ProfileGalaxy';
 
 const kinds: Record<MemoryKind, string> = {
   preference: '偏好', constraint: '现实约束', interest: '兴趣爱好', tendency: '性格与行为倾向', recent: '近期状态',
@@ -113,7 +114,7 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
       setSettings(await action());
       closeEditor();
     } catch {
-      setError('保存失败，请重试。');
+      setError('保存失败，判断可能已更新。请刷新页面后重试。');
     } finally {
       setBusy(false);
     }
@@ -122,7 +123,8 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
   const memories = settings?.entries ?? [];
   const preliminary = (e: MemoryEntry) => e.state === 'candidate' && !!e.sourceMessageId && (e.kind === 'recent' || !!e.profileTopic);
   const byGroup = {
-    preliminary: memories.filter(preliminary),
+    preliminary: memories.filter(preliminary).sort((a, b) =>
+      Number(!!settings?.changes?.[b.id]) - Number(!!settings?.changes?.[a.id])),
     'long-term': memories.filter((entry) => entry.state === 'confirmed' && entry.kind !== 'recent'),
     recent: memories.filter((entry) => entry.state === 'confirmed' && entry.kind === 'recent'),
     candidates: memories.filter((entry) => entry.state === 'candidate' && !preliminary(entry)),
@@ -133,6 +135,10 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
 
   function renderEntry(entry: MemoryEntry) {
     const { sourceNoteId, conversationId } = entry;
+    const previous = memories.find(row => row.id === settings?.changes?.[entry.id]);
+    const expectedMessage = previous ? entry.sourceMessageId ?? undefined : undefined;
+    const review = previous ? { expectedMessage, previous: previous.id, previousContent: previous.content } : {};
+    const crossTopic = previous && previous.profileTopic !== entry.profileTopic;
     const versions = settings?.versions?.[entry.id] ?? [];
     const knowledge = entry.knowledge ?? 'legacy';
     const label = {
@@ -143,7 +149,7 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
     const Icon = sourceNoteId ? BookOpen : conversationId ? MessageSquare : entry.kind === 'recent' ? Clock3 : UserRound;
     const source = sourceNoteId ? entry.sourceNoteTitle ?? '来源笔记' : '来源对话';
     return (
-      <li className="profile-entry" key={entry.id}>
+      <li className="profile-entry" key={entry.id} id={`memory-${entry.id}`} tabIndex={-1}>
         <span className="profile-entry-icon"><Icon size={16} /></span>
         <div className="profile-entry-body">
           <div className="profile-entry-meta">
@@ -153,7 +159,14 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
             {entry.superseded ? <span>已被后续状态更新</span> :
               entry.expiresOn && <span>有效至 <time dateTime={entry.expiresOn}>{entry.expiresOn}</time></span>}
           </div>
-          <p>{entry.content}</p>
+          {previous ? <section className="profile-review" aria-label="核对新旧判断">
+            <strong>{crossTopic ? '两个主题里的说法似乎相反，哪条更符合现在的你？' : '这条判断还适用吗？'}</strong>
+            <div className="profile-review-pair">
+              <div><small>原判断 · {crossTopic && `${previous.profileTopic} · `}{previous.observedOn}</small><p>{previous.content}</p></div>
+              <div><small>新线索 · {crossTopic && `${entry.profileTopic} · `}{entry.observedOn}</small><p>{entry.content}</p></div>
+            </div>
+            <small>{crossTopic && '采用新判断后，原判断会移入历史版本。'}如果只是场景不同，可以在「修改后确认」里写明各自适用的条件。</small>
+          </section> : <p>{entry.content}</p>}
           {versions.length > 0 && <details className="profile-versions">
             <summary>查看过去的 {versions.length} 版判断</summary>
             <small>仅供回看，不参与当前回答</small>
@@ -172,16 +185,19 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
               </blockquote>)}
           </details>}
           <div className="profile-entry-actions">
+            {previous && expectedMessage && <button type="button" className="ghost" disabled={locked}
+              onClick={() => void mutate(() => keepPreviousMemory(entry.id, expectedMessage, previous.id))}>
+              沿用原判断</button>}
             {entry.state === 'candidate' && <button type="button" className="primary" disabled={locked}
               onClick={() => void mutate(() => saveUserMemory({
-                kind: entry.kind, content: entry.content, observedOn: entry.observedOn, sourceNoteId,
-              }, entry.id))}><CircleCheck size={14} />确认记忆</button>}
+                kind: entry.kind, content: entry.content, observedOn: entry.observedOn, sourceNoteId, ...review,
+              }, entry.id))}><CircleCheck size={14} />{previous ? '采用新判断' : '确认记忆'}</button>}
             <button type="button" className="ghost" disabled={locked}
-              onClick={() => { setError(''); setEditing(entry.id); setDraft(entry); }}>
+              onClick={() => { setError(''); setEditing(entry.id); setDraft({ ...entry, ...review }); }}>
               {entry.state === 'candidate' ? '修改后确认' : '编辑'}
             </button>
-            <button type="button" className="ghost" disabled={locked}
-              onClick={() => void mutate(() => removeUserMemory(entry.id))}>移除</button>
+            {!previous && <button type="button" className="ghost" disabled={locked}
+              onClick={() => void mutate(() => removeUserMemory(entry.id))}>移除</button>}
           </div>
         </div>
         {(sourceNoteId || showConversationLink) && <div className="profile-entry-sources">
@@ -212,6 +228,16 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
         </div>
       </header>
 
+      {settings?.profileIndex?.dimensions.length === 7 && (
+        <ProfileGalaxy index={settings.profileIndex} entries={settings.entries} onLocate={(id) => {
+          setFilter('all');
+          requestAnimationFrame(() => {
+            const target = id ? document.getElementById(`memory-${id}`) : listPanel.current;
+            target?.scrollIntoView?.({ block: id ? 'center' : 'start' });
+            if (id) target?.focus({ preventScroll: true });
+          });
+        }} />
+      )}
       <div className="profile-content">
         {error && !draft && !showSettings && <p className="profile-feedback" role="alert">{error}</p>}
         {!settings && !error && <p className="profile-feedback" role="status">正在读取个人画像…</p>}

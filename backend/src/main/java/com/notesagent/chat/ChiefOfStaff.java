@@ -131,6 +131,11 @@ public class ChiefOfStaff {
     }
 
     Map<String, Object> context(UUID owner, LocalDate today, List<Map<String, Object>> notes, String question) {
+        return context(owner, today, notes, question, ContextBuilder.Task.detect(question));
+    }
+
+    Map<String, Object> context(UUID owner, LocalDate today, List<Map<String, Object>> notes,
+                                String question, ContextBuilder.Task task) {
         var context = db.readInTenant(owner, sql -> Map.of(
                 "tasks", sql.queryForList("""
                         select id, title, left(description,500) description, status, due_on, estimated_minutes from app.workspace_tasks where owner_id = ?
@@ -143,7 +148,7 @@ public class ChiefOfStaff {
         var input = new HashMap<String, Object>(context);
         input.put("today", today);
         input.put("notes", notes);
-        memory.snapshot(owner, today, ContextBuilder.Audience.CHIEF, question)
+        memory.snapshot(owner, today, ContextBuilder.Audience.CHIEF, question, task)
                 .forChief(input);
         return input;
     }

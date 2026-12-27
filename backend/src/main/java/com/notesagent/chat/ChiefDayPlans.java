@@ -88,7 +88,8 @@ public class ChiefDayPlans {
         LocalDateTime now = requireDay(day, zone);
         var current = get(owner, day, zone);
         var earlier = db.readInTenant(owner, sql -> read(sql, owner, day.minusDays(1)));
-        var context = chief.context(owner, now.toLocalDate(), chief.authorizedNotes(owner), instruction == null ? "" : instruction);
+        var context = chief.context(owner, now.toLocalDate(), chief.authorizedNotes(owner),
+                instruction == null || instruction.isBlank() ? "日程安排" : instruction, ContextBuilder.Task.PLAN);
         chief.addPlanningMemory(context, owner, now.toLocalDate(), zone);
         chief.addBrief(context, owner, now);
         context.put("targetDay", day);

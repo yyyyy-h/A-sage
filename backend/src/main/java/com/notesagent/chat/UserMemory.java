@@ -36,7 +36,7 @@ public class UserMemory {
                     and (newer.note_revision is null or newer.note_revision = source.memory_revision)))
             """;
     private static final String BASE = """
-            select m.id, m.kind, m.content, m.state, m.observed_on, m.source_note_id, m.source_message_id,
+            select m.id, m.kind, m.content, m.state, m.updated_at, m.observed_on, m.source_note_id, m.source_message_id,
                 m.evidence, n.title as note_title, msg.conversation_id, m.expires_on, m.note_revision,
                 m.note_revision is not null as automatic, m.profile_topic, profile.quotes, m.confirmation_source, m.replaced_by, m.replaced_at,
             """ + SUPERSEDED + " as superseded " + """
@@ -46,6 +46,8 @@ public class UserMemory {
                 select count(*) > 0 and count(*) = jsonb_array_length(m.profile_evidence) as has_all_quotes,
                     jsonb_agg(jsonb_build_object('messageId', source.id, 'conversationId', source.conversation_id,
                         'createdAt', source.created_at, 'quote', item.value->>'quote',
+                        'matchesClaim', coalesce(m.kind = 'tendency' and item.value->>'claimHash' =
+                            encode(sha256(convert_to(m.content, 'UTF8')), 'hex'), false),
                         'precedingReply', (select case when previous.role='agent' then left(previous.content,400) end from app.conversation_messages previous
                             where previous.owner_id=source.owner_id and previous.conversation_id=source.conversation_id
                                 and (previous.created_at, previous.id)<(source.created_at, source.id)
@@ -94,26 +96,37 @@ public class UserMemory {
     }
 
     ContextBuilder.Snapshot snapshot(UUID owner, LocalDate day, ContextBuilder.Audience audience, String query) {
-        var visible = available(owner, day).stream()
+        var task = audience == ContextBuilder.Audience.PROFILE ? ContextBuilder.Task.OVERVIEW : ContextBuilder.Task.detect(query);
+        return snapshot(owner, day, audience, query, task);
+    }
+
+    ContextBuilder.Snapshot snapshot(UUID owner, LocalDate day, ContextBuilder.Audience audience,
+                                             String query, ContextBuilder.Task task) {
+        var pool = available(owner, day);
+        var visible = pool.stream()
                 .filter(entry -> ContextBuilder.eligible(audience, day, entry)).toList();
         // Background analysis holds a job transaction. Keep its ranking local.
         var ranked = audience == ContextBuilder.Audience.PROFILE
                 ? ProfileRecall.lexical(query, visible) : recall.rank(owner, query, visible);
-        return ContextBuilder.build(audience, day, ranked);
+        return ContextBuilder.build(audience, day, ranked, ProfileConflict.changes(pool), task);
     }
 
     void addConversationContext(Map<String, Object> body, UUID owner, LocalDate day, String query, boolean general) {
+        addConversationContext(body, owner, day, query, general, "");
+    }
+
+    void addConversationContext(Map<String, Object> body, UUID owner, LocalDate day, String query, boolean general, String previous) {
         boolean hasRecent;
         if (general) {
-            var context = snapshot(owner, day, ContextBuilder.Audience.DIALOGUE, query);
+            boolean followUp = query.strip().matches("(继续|然后呢|那今天呢|那明天呢|再说说|展开说说|好|可以|为什么|go ahead|ok)[？?！!。]*");
+            String lookup = followUp && !previous.isBlank() ? query + " " + previous : query;
+            var context = snapshot(owner, day, ContextBuilder.Audience.DIALOGUE, lookup);
             context.forDialogue(body);
             var rules = db.readInTenant(owner, sql -> PlanningReview.ruleValues(PlanningReview.rules(sql, owner)));
             if (!rules.isEmpty()) body.put("planningRules", rules);
             hasRecent = context.hasConfirmedRecent();
         } else {
-            var ranked = relevant(owner, day, query);
-            addNodeContext(body, ranked);
-            hasRecent = ranked.stream().anyMatch(e -> "recent".equals(e.kind()) && "confirmed".equals(e.state()));
+            hasRecent = addTeachingContext(body, owner, day, query + " " + previous);
         }
         body.put("personalNotesAvailable", hasRecent || hasPersonalNotebooks(owner));
     }
@@ -122,21 +135,30 @@ public class UserMemory {
         return recall.rank(owner, question, available(owner, today));
     }
 
-    public void addNodeContext(Map<String, Object> body, List<Entry> ranked) {
-        var stable = ranked.stream().filter(e -> !"recent".equals(e.kind())).toList();
-        var recent = ranked.stream().filter(e -> "recent".equals(e.kind())).toList();
-        body.put("userMemory", stable.stream().limit(40).map(UserMemory::graphEntry).toList());
-        body.put("recentStatus", recent.stream().limit(8).map(UserMemory::graphEntry).toList());
-        if (stable.size() > 40 || recent.size() > 8) {
-            body.put("profilePool", ranked.stream().map(UserMemory::graphEntry).toList());
-        }
+    public boolean addTeachingContext(Map<String, Object> body, UUID owner, LocalDate day, String question) {
+        var study = ContextBuilder.study(relevant(owner, day, question));
+        study.forTeaching(body);
+        return study.hasConfirmedRecent();
+    }
+
+    public void addLearningPlanContext(Map<String, Object> facts, UUID owner, String goal) {
+        ContextBuilder.study(relevant(owner, null, goal)).forLearningPlan(facts);
     }
 
     List<Map<String,Object>> searchConfirmed(UUID owner, LocalDate day, String text) {
-        String needle = text.toLowerCase(java.util.Locale.ROOT);
-        return available(owner, day).stream().filter(e -> ContextBuilder.eligible(ContextBuilder.Audience.CHIEF, day, e))
-                .filter(e -> e.content().toLowerCase(java.util.Locale.ROOT).contains(needle))
-                .limit(6).map(UserMemory::agentContext).toList();
+        String needle = ContextBuilder.comparisonKey(text);
+        if (needle.isBlank()) return List.of();
+        var pool = available(owner, day);
+        var changes = ProfileConflict.changes(pool);
+        var visible = pool.stream()
+                .filter(e -> ContextBuilder.eligible(ContextBuilder.Audience.CHIEF, day, e)).toList();
+        var pending = ContextBuilder.pendingIds(visible, changes);
+        return ContextBuilder.distinct(ProfileRecall.search(needle, visible)).stream()
+                .limit(6).map(row -> {
+                    var item = agentContext(row);
+                    if (pending.contains(row.id())) item.put("needsCheck", true);
+                    return item;
+                }).toList();
     }
 
     private List<Entry> available(UUID owner, LocalDate today) {
@@ -178,7 +200,9 @@ public class UserMemory {
             }
             versions.put(entry.id(), chain);
         }
-        return Map.of("entries", entries, "versions", versions,
+        var changes = ProfileConflict.changes(entries);
+        return Map.of("entries", entries, "versions", versions, "changes", changes,
+                "profileIndex", ProfileDimensions.build(entries, changes),
                 "notebookIds", db.inTenant(owner, sql -> sql.query("""
                         select id from app.notebooks where owner_id = ? and use_for_personal_context order by id
                         """, (r, i) -> r.getObject(1, UUID.class), owner)),
@@ -187,26 +211,20 @@ public class UserMemory {
                         """, (r, i) -> r.getObject(1, UUID.class), owner)));
     }
 
+    private static final String CONFIRMED = SELECT + VISIBLE + " and m.state = 'confirmed' ";
+    private static final String LATEST = " order by m.observed_on desc, m.updated_at desc, m.id limit 40";
+    private static final String STABLE = CONFIRMED + " and m.kind <> 'recent'" + LATEST;
+    private static final String RECENT = CONFIRMED + " and m.kind = 'recent' and not " + SUPERSEDED + """
+            and coalesce(cast(? as date), timezone(coalesce(n.memory_zone, 'UTC'), now())::date)
+                between m.observed_on and coalesce(m.expires_on, m.observed_on + 14)
+            """ + LATEST;
+
     public List<Entry> confirmed(UUID owner) {
-        return db.inTenant(owner, sql -> sql.query(SELECT + VISIBLE + """
-                and m.state = 'confirmed' and m.kind <> 'recent'
-                order by m.observed_on desc, m.updated_at desc, m.id limit 40
-                """, this::read, owner));
+        return db.inTenant(owner, sql -> sql.query(STABLE, this::read, owner));
     }
 
     public List<Entry> confirmedRecent(UUID owner, LocalDate today) {
-        return db.inTenant(owner, sql -> sql.query(SELECT + VISIBLE + """
-                and m.state = 'confirmed' and m.kind = 'recent' and not
-                """ + SUPERSEDED + """
-                and m.observed_on <= coalesce(cast(? as date), timezone(coalesce(n.memory_zone, 'UTC'), now())::date)
-                and coalesce(m.expires_on, m.observed_on + 14) >=
-                    coalesce(cast(? as date), timezone(coalesce(n.memory_zone, 'UTC'), now())::date)
-                order by m.observed_on desc, m.updated_at desc, m.id limit 40
-                """, this::read, owner, today, today));
-    }
-
-    public List<Map<String, Object>> recentContext(UUID owner, LocalDate today) {
-        return confirmedRecent(owner, today).stream().limit(8).map(UserMemory::agentContext).toList();
+        return db.inTenant(owner, sql -> sql.query(RECENT, this::read, owner, today));
     }
 
     public static Map<String, Object> agentContext(Entry entry) {
@@ -265,13 +283,11 @@ public class UserMemory {
                 message, owner, conversation, owner, conversation, owner, conversation));
     }
 
-    public List<Map<String, Object>> nodeRecentContext(UUID owner, LocalDate today) {
-        return confirmedRecent(owner, today).stream().limit(8).map(UserMemory::graphEntry).toList();
-    }
-
     public List<Map<String, Object>> graphContext(UUID owner) {
-        return java.util.stream.Stream.concat(confirmed(owner).stream(), confirmedRecent(owner, null).stream())
-                .map(UserMemory::graphEntry).toList();
+        // One database snapshot, independent limits and note-local dates for the graph.
+        String query = "select * from ((" + STABLE + ") union all (" + RECENT + ")) visible "
+                + "order by (kind = 'recent'), observed_on desc, updated_at desc, id";
+        return db.inTenant(owner, sql -> sql.query(query, (row, i) -> graphEntry(read(row, i)), owner, owner, null));
     }
 
     public boolean hasPersonalNotebooks(UUID owner) {
@@ -316,12 +332,41 @@ public class UserMemory {
                 """, paused, owner, note)) == 0) throw missing();
     }
 
+    public void keepPrevious(UUID owner, UUID candidate, UUID message, UUID previous) {
+        db.inTenant(owner, sql -> {
+            MemoryWriter.lockProfile(sql, owner);
+            var rows = sql.query(SELECT + VISIBLE + " and m.profile_topic is not null", this::read, owner);
+            if (!previous.equals(ProfileConflict.changes(rows).get(candidate)) || sql.update("""
+                    delete from app.user_memory where owner_id=? and id=? and state='candidate'
+                      and profile_topic is not null and source_message_id=?
+                    """, owner, candidate, message) != 1) throw changed();
+            return null;
+        });
+    }
+
+    private static ApiException changed() {
+        return new ApiException(409, "MEMORY_CHANGED", "判断已更新，请刷新后重新核对。");
+    }
+
     public void save(UUID owner, UUID id, String kind, String content, LocalDate observedOn, UUID note) {
+        save(owner, id, kind, content, observedOn, note, null, null, null);
+    }
+
+    public void save(UUID owner, UUID id, String kind, String content, LocalDate observedOn, UUID note, UUID expectedMessage,
+                     UUID previous, String previousContent) {
         db.inTenant(owner, sql -> {
             if (id != null) {
                 MemoryWriter.lockProfile(sql, owner);
-                if (sql.query(SELECT + " and m.id = ? and (m.profile_topic is null or profile.has_all_quotes)",
-                        this::read, owner, id).isEmpty()) throw missing();
+                if (previous != null) {
+                    var visible = sql.query(SELECT + VISIBLE + " and m.profile_topic is not null", this::read, owner);
+                    if (expectedMessage == null || !previous.equals(ProfileConflict.changes(visible).get(id))
+                            || visible.stream().noneMatch(e -> previous.equals(e.id()) && e.content().equals(previousContent)))
+                        throw changed();
+                }
+                var rows = sql.query(SELECT + VISIBLE + " and m.id = ?", this::read, owner, id);
+                if (rows.isEmpty()) throw missing();
+                if (expectedMessage != null && (!expectedMessage.equals(rows.getFirst().sourceMessageId())
+                        || !"candidate".equals(rows.getFirst().state()))) throw changed();
             }
             if (note != null && !Boolean.TRUE.equals(sql.queryForObject("""
                     select exists(select 1 from app.notes n left join app.notebooks b on b.id = n.notebook_id
@@ -348,9 +393,10 @@ public class UserMemory {
                             updated_at = now()
                         from app.user_memory selected
                         where selected.id = ? and selected.owner_id = ? and selected.profile_topic is not null
-                            and older.owner_id = selected.owner_id and older.profile_topic = selected.profile_topic
+                            and older.owner_id = selected.owner_id
+                            and (older.profile_topic = selected.profile_topic or older.id = ?)
                             and older.state = 'confirmed' and older.replaced_by is null and older.id <> selected.id
-                        """, id, owner);
+                        """, id, owner, previous);
             }
             return null;
         });

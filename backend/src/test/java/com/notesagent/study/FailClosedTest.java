@@ -43,13 +43,17 @@ class FailClosedTest {
     @Autowired
     private UserRepository users;
     @Autowired
+    private com.notesagent.auth.AccountModelKeys accountKeys;
+    @Autowired
     private PasswordHasher hasher;
     @Autowired
     private ObjectMapper objectMapper;
 
     private String login() throws Exception {
         String username = "fc_" + UUID.randomUUID().toString().substring(0, 8);
-        users.insert(UUID.randomUUID(), username, hasher.hash(PASSWORD));
+        UUID owner = UUID.randomUUID();
+        users.insert(owner, username, hasher.hash(PASSWORD));
+        accountKeys.save(owner, "deepseek-flash", true, "sk-workflow-fixture");
         MvcResult r = mvc.perform(post("/api/auth/login").contentType(APPLICATION_JSON)
                         .content("{\"username\":\"%s\",\"password\":\"%s\"}".formatted(username, PASSWORD)))
                 .andExpect(status().isOk()).andReturn();

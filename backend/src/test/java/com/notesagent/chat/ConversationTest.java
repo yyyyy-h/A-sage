@@ -170,6 +170,21 @@ class ConversationTest {
     }
 
     @Test
+    void graphReadsBothKindsInOneSnapshotWithSeparateLimits() throws Exception {
+        UUID owner = UUID.randomUUID();
+        login(owner);
+        var day = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(1);
+        for (int i = 0; i < 41; i++)
+            userMemory.save(owner, null, "preference", "习惯" + i, day, null);
+        userMemory.save(owner, null, "recent", "当天进展", day, null);
+        userMemory.save(owner, null, "recent", "过期进展", day.minusDays(30), null);
+        var graph = userMemory.graphContext(owner);
+        assertThat(graph).hasSize(41);
+        assertThat(graph.getLast()).containsEntry("content", "当天进展");
+        assertThat(graph.subList(0, 40)).allSatisfy(item -> assertThat(item).containsEntry("kind", "preference"));
+    }
+
+    @Test
     void sharedMemoryReflectsEditsAndHonorsPlanningScope() throws Exception {
         UUID owner = UUID.randomUUID();
         String token = login(owner);
@@ -187,6 +202,8 @@ class ConversationTest {
             var study = new java.util.HashMap<String,Object>();
             userMemory.addConversationContext(study, owner, day, "", false);
             assertThat(study).doesNotContainKey("planningRules");
+            assertThat(study.get("userMemory")).isEqualTo(input.get("userMemory"));
+            assertThat(study.get("recentStatus")).isEqualTo(input.get("recentStatus"));
         }
         userMemory.save(owner, id, "preference", "上午留白", day, null);
         for (var audience : ContextBuilder.Audience.values()) {
@@ -213,6 +230,9 @@ class ConversationTest {
         conversations.appendMessage(owner, conversation, first, "you", text, null);
         writer.recordSignal(owner, first, text, today, signal);
         writer.recordSignal(owner, first, text, today, signal);
+        var delayed = UUID.randomUUID();
+        conversations.appendMessage(owner, conversation, delayed, "you", text, null);
+        assertThat(writer.recordSignal(owner, delayed, text, today.minusDays(1), signal)).isZero();
         mvc.perform(get("/api/user-memory").header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.entries.length()").value(1))
                 .andExpect(jsonPath("$.entries[0].state").value("candidate"))
@@ -266,6 +286,82 @@ class ConversationTest {
     }
 
     @Test
+    void oppositeProfileAcrossTopicsRequiresExplicitVerifiedReplacement() throws Exception {
+        var owner = UUID.randomUUID();
+        var token = login(owner);
+        var conversation = UUID.fromString(createConversation(token));
+        var day = java.time.LocalDate.now();
+        UUID previous = null;
+        for (String text : List.of("我喜欢上午写作", "我不再喜欢上午写作")) {
+            var message = UUID.randomUUID();
+            conversations.appendMessage(owner, conversation, message, "you", text, null);
+            var signal = objectMapper.createObjectNode().put("kind", "tendency").put("basis", "contextual_pattern")
+                    .put("content", text).put("evidence", text);
+            signal.putObject("inference").put("topic", previous == null ? "工作时段" : "写作习惯").putArray("supporting");
+            assertThat(writer.recordSignal(owner, message, text, day, signal)).isOne();
+            var row = userMemory.relevant(owner, day, text).stream()
+                    .filter(e -> "candidate".equals(e.state())).findFirst().orElseThrow();
+            if (previous == null) {
+                previous = row.id();
+                userMemory.save(owner, previous, "tendency", text, day, null);
+                continue;
+            }
+            assertThat(objectMapper.valueToTree(userMemory.settings(owner)).path("changes").path(row.id().toString()).asText())
+                    .isEqualTo(previous.toString());
+            var context = new java.util.HashMap<String,Object>();
+            userMemory.snapshot(owner, day, ContextBuilder.Audience.CHIEF, text).forChief(context);
+            assertThat(context.toString()).contains("needsCheck=true").doesNotContain(text);
+            var body = objectMapper.createObjectNode().put("kind", "tendency").put("content", text)
+                    .put("observedOn", day.toString()).put("expectedMessage", message.toString())
+                    .put("previous", previous.toString()).put("previousContent", "过期的原判断");
+            String path = "/api/user-memory/" + row.id();
+            mvc.perform(put(path).header("Authorization", "Bearer " + token).contentType("application/json")
+                    .content(body.toString())).andExpect(status().isConflict());
+            assertThat(userMemory.confirmed(owner)).extracting(UserMemory.Entry::id).containsExactly(previous);
+            body.put("previousContent", "我喜欢上午写作");
+            mvc.perform(put(path).header("Authorization", "Bearer " + token).contentType("application/json")
+                    .content(body.toString())).andExpect(status().isOk()).andExpect(jsonPath("$.changes").isEmpty());
+            assertThat(userMemory.confirmed(owner)).extracting(UserMemory.Entry::content).containsExactly(text);
+            assertThat(objectMapper.valueToTree(userMemory.settings(owner)).path("versions")
+                    .path(row.id().toString()).get(0).path("id").asText()).isEqualTo(previous.toString());
+        }
+    }
+
+    @Test
+    void reviewingAChangeKeepsPreviousWithoutBlockingFutureEvidence() throws Exception {
+        var owner = UUID.randomUUID();
+        var token = login(owner);
+        var conversation = UUID.fromString(createConversation(token));
+        var day = java.time.LocalDate.now();
+        var signal = objectMapper.createObjectNode().put("kind", "tendency").put("basis", "contextual_pattern");
+        signal.putObject("inference").put("topic","工作时段").putArray("supporting");
+        UUID previous = null;
+        for (String text : List.of("通常会上午写作", "晚上更容易开始", "下午写作更顺利")) {
+            var message = UUID.randomUUID();
+            conversations.appendMessage(owner, conversation, message, "you", text, null);
+            assertThat(writer.recordSignal(owner, message, text, day, signal.put("content", text).put("evidence", text))).isOne();
+            var row = userMemory.relevant(owner, day, text).stream()
+                    .filter(e -> "candidate".equals(e.state())).findFirst().orElseThrow();
+            if (previous == null) {
+                previous = row.id();
+                userMemory.save(owner, previous, "tendency", text, day, null);
+                continue;
+            }
+            var changes = objectMapper.valueToTree(userMemory.settings(owner)).path("changes");
+            assertThat(changes.path(row.id().toString()).asText()).isEqualTo(previous.toString());
+            var context = new java.util.HashMap<String,Object>();
+            userMemory.snapshot(owner, day, ContextBuilder.Audience.CHIEF, text).forChief(context);
+            assertThat(context.toString()).contains("needsCheck=true").doesNotContain(text);
+            var url = "/api/user-memory/" + row.id() + "/keep-previous?previous=" + previous + "&message=";
+            mvc.perform(post(url + UUID.randomUUID()).header("Authorization", "Bearer " + token))
+                    .andExpect(status().isConflict());
+            mvc.perform(post(url + message).header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.changes").isEmpty());
+            assertThat(userMemory.confirmed(owner)).extracting(UserMemory.Entry::id).containsExactly(previous);
+        }
+    }
+
+    @Test
     void topicCanEvolveAcrossThreeConfirmationsWithoutRestoringDismissedMemory() throws Exception {
         var owner = UUID.randomUUID();
         var conversation = UUID.fromString(createConversation(login(owner)));
@@ -287,7 +383,15 @@ class ConversationTest {
             assertThat(active).extracting(UserMemory.Entry::content).containsExactly(text);
             assertThat(active.getFirst().knowledge()).isEqualTo("user_confirmed");
             assertThat(objectMapper.valueToTree(userMemory.settings(owner)).path("versions").path(latest.toString()).size()).isEqualTo(i);
+            var index = objectMapper.valueToTree(userMemory.settings(owner)).path("profileIndex");
+            assertThat(index.path("dimensions").size()).isEqualTo(7);
+            assertThat(index.at("/dimensions/4/topics/0/confirmed/0").asText()).isEqualTo(latest.toString());
+            assertThat(index.at("/dimensions/4/topics/0/confirmed").size()).isOne();
+            assertThat(index.at("/dimensions/4/topics/0/understanding/level").asText()).isEqualTo("FACT");
+            assertThat(index.at("/dimensions/4/topics/0/understanding/basisId").asText()).isEqualTo(latest.toString());
             assertThat(userMemory.searchConfirmed(owner, day, "工作时段")).hasSize(1);
+            assertThat(userMemory.searchConfirmed(owner, day, "选择 工作")).hasSize(1);
+            assertThat(userMemory.searchConfirmed(owner, day, "选择 午休")).isEmpty();
         }
         var late = UUID.randomUUID();
         conversations.appendMessage(owner, conversation, late, "you", "过时的判断", null);
@@ -372,10 +476,14 @@ class ConversationTest {
                 .andExpect(jsonPath("$.entries[0].profileTopic").value(topic))
                 .andExpect(jsonPath("$.entries[0].profileSources[0].quote").value(currentText))
                 .andExpect(jsonPath("$.entries[0].profileSources[1].quote").value(sameChatText))
+                .andExpect(jsonPath("$.entries[0].profileSources[0].matchesClaim").value(true))
+                .andExpect(jsonPath("$.entries[0].profileSources[0].claimHash").doesNotExist())
                 .andReturn();
         assertThat(userMemory.confirmed(owner)).isEmpty();
         UUID id = UUID.fromString(objectMapper.readTree(snapshot.getResponse().getContentAsByteArray())
                 .at("/entries/0/id").asText());
+        userMemory.save(owner, id, "tendency", content + "已修改", today, null);
+        assertThat(userMemory.confirmed(owner).getFirst().profileSources().get(0).path("matchesClaim").booleanValue()).isFalse();
         userMemory.save(owner, id, "tendency", content, today, null);
         assertThat(userMemory.confirmed(owner)).extracting(UserMemory.Entry::content).containsExactly(content);
 
@@ -392,6 +500,8 @@ class ConversationTest {
         assertThat(userMemory.confirmed(owner)).extracting(UserMemory.Entry::content).containsExactly(revised);
         conversations.delete(owner, current);
         assertThat(userMemory.confirmed(owner)).isEmpty();
+        assertThat(objectMapper.valueToTree(userMemory.settings(owner)).path("profileIndex").toString())
+                .doesNotContain(revisedId.toString());
     }
 
     @Test

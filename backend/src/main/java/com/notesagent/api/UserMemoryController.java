@@ -18,7 +18,8 @@ import org.springframework.web.bind.annotation.*;
 public class UserMemoryController {
     public record EntryRequest(@NotNull @Pattern(regexp = "preference|constraint|interest|tendency|recent") String kind,
                                @NotBlank @Size(max = 500) String content,
-                               @NotNull LocalDate observedOn, UUID sourceNoteId) {}
+                               @NotNull LocalDate observedOn, UUID sourceNoteId, UUID expectedMessage,
+                               UUID previous, @Size(max = 500) String previousContent) {}
     public record NotebookAccess(boolean enabled) {}
     public record NoteAccess(Boolean enabled) {}
     private final UserMemory memory;
@@ -56,7 +57,14 @@ public class UserMemoryController {
     }
 
     private Map<String, Object> save(UUID id, EntryRequest request) {
-        memory.save(TenantContext.require(), id, request.kind(), request.content(), request.observedOn(), request.sourceNoteId());
+        memory.save(TenantContext.require(), id, request.kind(), request.content(), request.observedOn(), request.sourceNoteId(),
+                request.expectedMessage(), request.previous(), request.previousContent());
+        return settings();
+    }
+
+    @PostMapping("/{id}/keep-previous")
+    public Map<String,Object> keepPrevious(@PathVariable UUID id, @RequestParam UUID message, @RequestParam UUID previous) {
+        memory.keepPrevious(TenantContext.require(), id, message, previous);
         return settings();
     }
 

@@ -40,7 +40,7 @@ def test_general_dialogue_without_teaching_database(monkeypatch):
         data = client.post(url + "/stream", headers=headers, json=body)
         result = json.loads(data.text.splitlines()[-1])["result"]
         assert result["answer"] == "可以从短文开始。"
-        assert result["usage"][0]["prompt_version"] == "conversation-v7"
+        assert result["usage"][0]["prompt_version"] == "conversation-v8"
 
 
 def test_general_answer_needs_no_teaching_metadata():

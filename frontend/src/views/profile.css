@@ -305,3 +305,20 @@ button.profile-settings-row {
 .profile-knowledge[data-kind="legacy"] { --tone: #858999; }
 .profile-versions summary { cursor: pointer; }
 .profile-versions time { font-variant-numeric: tabular-nums; }
+
+.profile-review { margin: 10px 0; font-size: 14px; }
+.profile-review small { color: var(--muted); }
+.profile-review-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 10px;
+  margin: 8px 0;
+}
+.profile-review-pair > div {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #6489bf 10%, transparent);
+  overflow-wrap: anywhere;
+}
+.profile-review-pair > div + div { background: color-mix(in srgb, #d39945 12%, transparent); }
+.profile-review-pair p { margin: 5px 0 0; }

@@ -21,6 +21,7 @@ WORKDIR /build
 COPY backend/pom.xml ./
 RUN mvn -B -q dependency:go-offline || true
 COPY backend/src ./src
+COPY contracts/memory-equivalence.json /contracts/
 COPY --from=frontend /ui/dist ./src/main/resources/static
 RUN mvn -B -q -DskipTests package && \
     cp target/*.jar /build/app.jar

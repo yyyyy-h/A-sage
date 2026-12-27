@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from .harness import Harness
+from .memory_signal import MemoryKind, comparison_key, distinct_signals, semantic_key
 from .provider import LlmProvider
 from .prompts import PROFILE_ANALYSIS_ROLE
 from .model_output import extract_json
@@ -33,7 +34,7 @@ class NoteMemoryRequest(BaseModel):
 
 class Signal(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    kind: Literal["preference", "constraint", "interest", "tendency", "recent"]
+    kind: MemoryKind
     topic: str = Field(min_length=1, max_length=80)
     content: str = Field(min_length=1, max_length=300)
     evidence: str = Field(min_length=2, max_length=240)
@@ -59,12 +60,7 @@ def extract(req: NoteMemoryRequest, provider: LlmProvider) -> NoteMemoryResult:
 
     def parse(raw: str) -> NoteMemoryResult:
         result = NoteMemoryResult.model_validate(extract_json(raw))
-        seen = set()
         for signal in result.entries:
-            key = (signal.kind, signal.topic)
-            if key in seen:
-                raise ValueError("Duplicate note memory topic")
-            seen.add(key)
             if signal.evidence not in body or signal.observedOn > req.savedDate:
                 raise ValueError("Unsupported note evidence or date")
             if signal.kind != "recent":
@@ -78,6 +74,15 @@ def extract(req: NoteMemoryRequest, provider: LlmProvider) -> NoteMemoryResult:
                 prior = previous.get(signal.supersedes)
                 if prior is None or prior.observedOn > signal.observedOn or prior.topic != signal.topic:
                     raise ValueError("Status does not match an earlier observation")
+        result.entries = distinct_signals(
+            result.entries,
+            lambda s: (s.kind, semantic_key(s.kind, s.content), s.observedOn, s.expiresOn, s.supersedes),
+            lambda s: (len(s.evidence),),
+        )
+        # Different conclusions for a single write target still require correction.
+        topics = {(s.kind, comparison_key(s.topic)) for s in result.entries}
+        if len(topics) != len(result.entries):
+            raise ValueError("Duplicate note memory topic")
         return result
 
     return Harness(provider).invoke(PROFILE_ANALYSIS_ROLE, "note-memory-v4", context, parse)

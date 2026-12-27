@@ -800,7 +800,7 @@ export const listNotebooks = () =>
   api<{ items: Notebook[]; unfiledCount: number; agentCount?: number }>('/api/notebooks');
 
 export type MemoryKind = 'preference' | 'constraint' | 'interest' | 'tendency' | 'recent';
-export type MemoryInput = { kind: MemoryKind; content: string; observedOn: string; sourceNoteId: string | null };
+export type MemoryInput = { previous?: string; previousContent?: string; expectedMessage?: string; kind: MemoryKind; content: string; observedOn: string; sourceNoteId: string | null };
 export type MemoryEntry = MemoryInput & {
   knowledge?: 'user_confirmed' | 'note_observation' | 'dialogue_observation' | 'inference' | 'clue' | 'legacy';
   id: string; state: 'candidate' | 'confirmed'; sourceNoteTitle: string | null;
@@ -809,12 +809,26 @@ export type MemoryEntry = MemoryInput & {
   profileTopic?: string | null;
   profileSources?: { messageId: string; conversationId: string; createdAt: string; precedingReply?: string | null; quote: string }[] | null;
 };
-export type UserMemorySettings = { versions?: Record<string, { id: string; content: string; observedOn: string }[]>; entries: MemoryEntry[]; notebookIds: string[]; automaticNotebookIds?: string[] };
+export type ProfileTopic = {
+  name: string; confirmed: string[]; pending: string[]; needsCheck: string[];
+  sourceCount: number; lastObserved: string;
+  understanding: {
+    level: 'UNKNOWN' | 'FACT' | 'PATTERN' | 'REASON' | 'BOUNDARY';
+    basisId: string | null; repeated: boolean; reason: boolean; boundary: boolean; disputed: boolean;
+  };
+};
+export type ProfileIndex = {
+  dimensions: { key: string; label: string; topics: ProfileTopic[] }[];
+  unclassified: string[];
+};
+export type UserMemorySettings = { profileIndex?: ProfileIndex; changes?: Record<string,string>; versions?: Record<string, { id: string; content: string; observedOn: string }[]>; entries: MemoryEntry[]; notebookIds: string[]; automaticNotebookIds?: string[] };
 export const getUserMemory = () => api<UserMemorySettings>('/api/user-memory');
 export const saveUserMemory = (value: MemoryInput, id?: string) =>
   api<UserMemorySettings>(id ? `/api/user-memory/${id}` : '/api/user-memory', {
     method: id ? 'PUT' : 'POST', body: JSON.stringify(value),
   });
+export const keepPreviousMemory = (id: string, message: string, previous: string) =>
+  api<UserMemorySettings>(`/api/user-memory/${id}/keep-previous?message=${message}&previous=${previous}`, { method: 'POST' });
 export const removeUserMemory = (id: string) =>
   api<UserMemorySettings>(`/api/user-memory/${id}`, { method: 'DELETE' });
 export const setPersonalNotebook = (id: string, enabled: boolean) =>

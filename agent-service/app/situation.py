@@ -1,5 +1,7 @@
 """Short-lived synthesis. No profile writes or tool permissions."""
 from datetime import date
+import re
+import unicodedata
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -40,7 +42,45 @@ class Situation(BaseModel):
     items: list[Insight] = Field(max_length=8)
 
 
+def _episode(source: Source):
+    """Conservative match for a single dated entry. Never join by topic alone."""
+    if source.kind not in {"note", "dialogue", "chief", "reflection"}:
+        return None
+    text = source.text.split(" · ", 1)[-1] if source.kind == "note" else source.text
+    text = unicodedata.normalize("NFKC", text).strip().casefold().rstrip("。.!?")
+    if not text or len(text) > 240 or re.search(r"[\n。!?;]|另一次|第二次|又一次|昨天|明天", text):
+        return None
+    text = re.sub(r"\s+", " ", text)
+    times = list(re.finditer(r"(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?!\d)", text))
+    if len(times) == 1 and not re.search(r"月|日|\d[-/]\d|上午|下午|晚上|凌晨", text):
+        # Require the same named activity, including its object, after the clock.
+        clock = times[0]
+        prefix = text[:clock.start()].strip()
+        tail = text[clock.end():].strip()
+        if prefix in {"", "我", "今天", "我今天", "今天我"}:
+            match = re.fullmatch(r"(?:参加了?|进行了?|完成了?|去了?)?([^,]{2,32}?(?:面试|答辩|会议|考试|汇报|评审))(?:[, ].*)?", tail)
+            if match:
+                return source.day, int(clock[1]), clock[2], match[1]
+    if len(text) >= 12:
+        return source.day, text
+    return None
+
+
+def source_groups(snapshot: Snapshot):
+    roots, episodes, groups = {}, {}, []
+    for index, source in enumerate(snapshot.sources):
+        root = source.sourceRef or index
+        episode = _episode(source)
+        group = roots.setdefault(root, index)
+        if episode is not None:
+            group = episodes.setdefault(episode, group)
+        groups.append(group)
+    return groups
+
+
 def synthesize(snapshot: Snapshot, provider: LlmProvider) -> Situation:
+    groups = source_groups(snapshot)
+
     def parse(raw):
         result = Situation.model_validate(extract_json(raw))
         seen = set()
@@ -52,15 +92,14 @@ def synthesize(snapshot: Snapshot, provider: LlmProvider) -> Situation:
             for ref in item.evidence:
                 if not 0 <= ref.index < len(snapshot.sources) or ref.quote not in snapshot.sources[ref.index].text:
                     raise ValueError("Unverified evidence")
-                roots.add(snapshot.sources[ref.index].sourceRef or ref.index)
+                roots.add(groups[ref.index])
             if item.kind in ("change", "tension") and len(roots) < 2:
                 raise ValueError("Comparison requires independent evidence")
         return result
 
     data = snapshot.model_dump(mode="json")
-    groups = {}
     for index, row in enumerate(data["sources"]):
         row["index"] = index
-        root = row.pop("sourceRef")
-        row["sourceGroup"] = groups.setdefault(root or index, index)
-    return Harness(provider).invoke(PROFILE_ANALYSIS_ROLE, "profile-situation-v2", data, parse)
+        row.pop("sourceRef")
+        row["sourceGroup"] = groups[index]
+    return Harness(provider).invoke(PROFILE_ANALYSIS_ROLE, "profile-situation-v3", data, parse)

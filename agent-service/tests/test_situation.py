@@ -4,7 +4,7 @@ from unittest.mock import Mock
 import pytest
 
 from app.provider import Completion
-from app.situation import Snapshot, synthesize
+from app.situation import Snapshot, source_groups, synthesize
 
 
 def snapshot():
@@ -49,3 +49,19 @@ def test_multiple_rows_from_one_event_do_not_corroborate_each_other():
     with pytest.raises(ValueError):
         synthesize(data, model)
     assert "shared-event" not in str(model.complete.call_args)
+
+
+@pytest.mark.parametrize("day,text,expected", [
+    ("2026-12-22", "我今天9:30参加了星云公司面试，感觉紧张", 0),
+    ("2026-12-22", "09:30 星云公司面试，聊了项目经历。", 0),
+    ("2026-12-22", "14:30 星云公司面试，聊了项目经历。", 1),
+    ("2026-12-22", "09:30 银河公司面试，聊了项目经历。", 1),
+    ("2026-12-23", "09:30 星云公司面试，聊了项目经历。", 1),
+    ("2026-12-22", "今天又面试了", 1),
+])
+def test_episode_match(day, text, expected):
+    data = Snapshot(today="2026-12-23", sources=[
+        {"kind": "note", "day": "2026-12-22", "text": "日记 · 09:30 星云公司面试，聊了项目经历。"},
+        {"kind": "dialogue", "day": day, "text": text},
+    ])
+    assert source_groups(data) == [0, expected]
