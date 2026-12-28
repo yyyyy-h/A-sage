@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class ContextSearch(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    source: Literal["memory", "notes", "history"]
+    source: Literal["memory", "notes", "history", "long_term", "recent", "contrast", "overview"]
     text: str = Field(min_length=2, max_length=100)
 
     def lookup(self, owner, capability):

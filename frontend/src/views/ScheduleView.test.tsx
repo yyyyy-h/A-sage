@@ -10,21 +10,17 @@ vi.mock('../api/schedule', () => ({
   moveTask: vi.fn(), removeTask: vi.fn(), removeEvent: vi.fn(),
 }));
 
-test('task board and calendar are in the tools group in both navigation layouts', () => {
+test('both navigation layouts offer direct access to the main pages', () => {
   const navigate = vi.fn();
   const { rerender } = render(<WorkspaceLinks view="chat" onChange={navigate} />);
-  const group = screen.getByText('工具').closest('details')!;
-  expect(within(group).getByRole('button', { name: '任务看板' })).toBeVisible();
-  expect(within(group).getByRole('button', { name: '日历' })).toBeVisible();
-  expect(within(group).queryByRole('button', { name: /术语库|复盘/ })).not.toBeInTheDocument();
-  rerender(<AppRail view="calendar" onChange={navigate} onAccount={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: '工具' }));
-  const menu = screen.getByRole('group', { name: '工具' });
-  expect(within(menu).queryByRole('button', { name: /术语库|复盘/ })).not.toBeInTheDocument();
-  expect(within(menu).getByRole('button', { name: '日历' })).toHaveAttribute('aria-current', 'page');
-  fireEvent.click(within(menu).getByRole('button', { name: '任务看板' }));
+  expect(screen.queryByText('工具')).toBeNull();
+  expect(screen.getByRole('button', { name: '首页' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '日历' }));
+  expect(navigate).toHaveBeenCalledWith('calendar');
+  rerender(<AppRail view="calendar" onChange={navigate} onAccount={vi.fn()} onExpand={vi.fn()} />);
+  expect(screen.getByRole('button', { name: '日历' })).toHaveAttribute('aria-current', 'page');
+  fireEvent.click(screen.getByRole('button', { name: '任务' }));
   expect(navigate).toHaveBeenCalledWith('tasks');
-  expect(screen.queryByRole('group', { name: '工具' })).not.toBeInTheDocument();
 });
 
 test('quick add accepts the task title alone', async () => {

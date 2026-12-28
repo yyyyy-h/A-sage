@@ -5,6 +5,7 @@ import os
 import httpx
 
 from .context_search import ContextSearch
+from .verification import Clarification, finish_after_reads, verification
 from .agent_loop import Finish, Read, run_loop
 from .context_budget import prepare_input
 from .provider import LlmUnavailable, call_model
@@ -56,13 +57,19 @@ def run_workspace(provider, system, context, events, owner, capability):
         observations.append(observation)
 
     def decide(remaining):
-        context["remainingReads"] = remaining
-        user, usage = prepare_input(system, context)
+        verification(context, remaining, chief=True)
+        return generate(context)
+
+    def generate(payload_context, stopped=False):
+        user, usage = prepare_input(system, payload_context)
         pending = ""
         prose = False
 
         def forward(fragment):
             nonlocal pending, prose
+            if stopped:
+                pending += fragment
+                return
             if not prose:
                 pending += fragment
                 if len(pending) > 48000:
@@ -79,6 +86,20 @@ def run_workspace(provider, system, context, events, owner, capability):
         totals["tokensIn"] += result.tokens_in
         totals["tokensOut"] += result.tokens_out
         totals["context"] = {**usage, "lastInput": result.tokens_in}
+        text = pending.strip()
+        if text.startswith("<schedule>") and text.endswith("</schedule>"):
+            try:
+                payload = json.loads(text[len("<schedule>"):-len("</schedule>")])
+                if isinstance(payload, dict) and "askUser" in payload:
+                    if set(payload) != {"askUser"}:
+                        raise ValueError()
+                    return Finish(Clarification.model_validate(payload["askUser"]).render())
+            except ValueError:
+                return Finish("本轮未执行更改。请补充需要核实的具体事项。")
+        if stopped:
+            if not text or "<schedule" in text.lower() or "</schedule" in text.lower():
+                return Finish("本轮未执行更改。请补充需要核实的具体事项。")
+            return Finish("本轮未执行更改。\n\n" + text)
         tool = query_from(pending)
         if tool is not None:
             return Read(json.dumps(tool, sort_keys=True), lambda: observe(tool))
@@ -87,8 +108,8 @@ def run_workspace(provider, system, context, events, owner, capability):
     def stop(reason):
         if reason == "timeout":
             raise LlmUnavailable("本轮处理超时")
-        results = [item["result"] for item in observations if "result" in item and item["status"] == "ok"]
-        return "\n\n".join(["本轮查询已停止，未执行更改。请缩小查询范围。", *results])[:20000].replace("<schedule>", "＜schedule＞")
+        return finish_after_reads(context, reason, lambda final: generate(final, stopped=True).value,
+                                  lambda _: "本轮查询已停止，未执行更改。", chief=True)
 
     final = run_loop(decide, stop, max_reads=4)
     if final:

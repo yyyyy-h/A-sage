@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException, Request
 
-from app.teaching_api import request_provider
+from app.model_api import request_provider
 
 
 def request(headers):

@@ -6,7 +6,6 @@ from fastapi.testclient import TestClient
 
 from app.agent_loop import Finish, Read, run_loop
 from app.dialogue import DialogueRequest, respond
-from app.main import app
 from app.note_reads import NoteData
 from app.provider import Completion, DeepSeekProvider
 
@@ -73,6 +72,7 @@ def test_chief_reads_then_submits_only_final_command(monkeypatch):
     monkeypatch.setattr(DeepSeekProvider, "stream_complete", stream)
     monkeypatch.setattr(httpx, "post", post)
     context = dict(confirmedProfile=[], notes=[], calendar=[], tasks=[], question="调整任务")
+    from app.main import app
     with TestClient(app) as client:
         response = client.post("/internal/model/complete", headers=headers, json={
             "workspace": True, "stream": True, "system": "test", "user": json.dumps(context)})
@@ -161,3 +161,18 @@ def test_chief_duplicate_context_does_not_echo_records(monkeypatch):
     assert prompts[1]["workspaceObservations"][0]["records"][0]["excerpt"] == "私人记录"
     assert events.get_nowait() == {"reading": "notes"}
     assert "私人记录" not in events.get_nowait()["delta"]
+
+
+def test_late_text_only_finish_cannot_escape_deadline(monkeypatch):
+    from app import agent_loop
+    now = [0]
+    monkeypatch.setattr(agent_loop, "monotonic", lambda: now[0])
+
+    def stop(reason):
+        if reason == "limit":
+            now[0] = 11
+            return "late"
+        return reason
+
+    assert agent_loop.run_loop(lambda _: agent_loop.Read("x", lambda: None),
+                               stop, max_reads=0, seconds=10) == "timeout"

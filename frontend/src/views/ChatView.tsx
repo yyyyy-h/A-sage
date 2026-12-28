@@ -1,36 +1,18 @@
 import { ContextReport } from '../components/ContextReport';
 import { ThinkingIcon, ProgressTimeline, formatDuration } from '../components/ProgressTimeline';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUp, Check, FolderOpen, ListTree, Paperclip, Plus } from 'lucide-react';
+import { ArrowUp, Check, FolderOpen, Paperclip, Plus } from 'lucide-react';
 import {
   appendMessage,
-  applyGoal,
   adoptNote,
   ApiRequestError,
-  createNoteDraft,
   createConversationNoteDraft,
-  createTerm,
   getConversation,
-  getSimilar,
-  lookupTerm,
   respondToDialogue,
-  mergeTerm,
   listMessages,
-  updatePlanState,
-  confirmMastery,
-  enqueueTerm,
-  getSession,
-  getTerm,
   isDialogueStage,
   isDialogueProgressEvent,
   readDialogueToolResult,
-  nextStep,
-  proposeGoal,
-  restate,
-  retryBlocked,
-  selfConfirm,
-  startSession,
-  teachStream,
   uploadLibraryFile,
   readTeachingDiagram,
   type DialogueStage,
@@ -42,19 +24,14 @@ import {
   type NoteReference,
   type MindMap,
   type NoteSource,
-  type Plan,
-  type Session,
-  type SimilarTerm,
   type StoredMessage,
   type TeachingDiagram,
-  type Term,
   type WebReference,
 } from '../api/client';
 import HarnessUsage, { readHarnessUsage } from '../components/HarnessUsage';
 import Markdown from '../components/Markdown';
 import NoteMindMap from '../components/NoteMindMap';
 import NodeModelPicker, { readNodeModel } from '../components/NodeModelPicker';
-import PlanGraph from '../components/PlanGraph';
 import ChatAttachment from '../components/ChatAttachment';
 import { filesFromClipboard, filing, useAttachmentStatus } from '../components/chat-attachments';
 import VoiceInput from '../components/VoiceInput';
@@ -62,8 +39,8 @@ import { LIBRARY_FILE_ACCEPT, LibraryPicker } from './LibraryView';
 
 type Attachment = Pick<LibraryFile, 'id' | 'name'>;
 
-function ComposerIcon({ kind }: { kind: 'attach' | 'library' | 'plan' }) {
-  const Icon = { attach: Paperclip, library: FolderOpen, plan: ListTree }[kind];
+function ComposerIcon({ kind }: { kind: 'attach' | 'library' }) {
+  const Icon = { attach: Paperclip, library: FolderOpen }[kind];
   return <Icon className="chat-option-icon" size={18} strokeWidth={1.65} aria-hidden="true" />;
 }
 
@@ -81,7 +58,7 @@ function restoredLibraryReferences(value: unknown): LibraryReference[] {
 type Msg =
   | { id: number; kind: 'agent'; text: string; meta?: string; references?: NoteReference[];
       webReferences?: WebReference[]; webStatus?: string; libraryReferences?: LibraryReference[];
-      diagram?: TeachingDiagram; lessonTermId?: string; progress?: DialogueProgress; usage?: HarnessCall[] }
+      diagram?: TeachingDiagram; progress?: DialogueProgress; usage?: HarnessCall[] }
   | { id: number; kind: 'user'; text: string; attachments?: Attachment[] }
   | { id: number; kind: 'task'; text: string; messageId: string; state: 'running' | 'failed'; detail: string;
       startedAt?: number; stages?: DialogueProgressEvent[] }
@@ -99,26 +76,6 @@ type Msg =
       relations: string[];
       state: 'pending' | 'adopted' | 'dismissed';
       usage?: HarnessCall[];
-    }
-  | {
-      id: number;
-      kind: 'audit';
-      items: { name: string; why: string }[];
-    }
-  | {
-      id: number;
-      kind: 'suggest';
-      items: { sourceId: string; sourceName: string; targetId: string; targetName: string; similarity: number }[];
-      resolved: boolean;
-    }
-  | {
-      id: number;
-      kind: 'plan';
-      goal: string;
-      plan: Plan;
-      state: 'pending' | 'done' | 'cancelled';
-      messageId?: string;
-      usage?: HarnessCall[];
     };
 
 function noteCard(id: number, draft: NoteDraft, usage?: HarnessCall[]): Extract<Msg, { kind: 'note' }> {
@@ -131,7 +88,7 @@ function noteCard(id: number, draft: NoteDraft, usage?: HarnessCall[]): Extract<
 
 type DialogueProgress = { stages: DialogueProgressEvent[]; elapsedMs: number; receivedMs?: number; firstTextMs?: number; approach?: string; reasoning?: string };
 const dialogueStages: Record<DialogueStage, { label: string; detail: string }> = {
-  planner: { label: '梳理问题与学习目标', detail: '规划 Agent 根据当前对话确定这轮的目标与回应重点。' },
+  planner: { label: '梳理问题', detail: '结合当前对话确定回应重点。' },
   profile_recall: { label: '查找相关记忆', detail: '从已授权的画像与近期状态中筛选与本轮有关的记录。' },
   node: { label: '组织回答', detail: '等待模型响应。' },
   web_search: { label: '检索网页', detail: '通过 DeepSeek 搜索公开网页，获取与问题相关的资料。' },
@@ -146,7 +103,6 @@ const dialogueStages: Record<DialogueStage, { label: string; detail: string }> =
 
 const thinkingLabel = '正在思考';
 const draftingLabel = '正在整理笔记和思维导图';
-const planningLabel = '正在规划学习路径';
 
 const isToolStage = (stage: DialogueStage) =>
   stage !== 'planner' && stage !== 'profile_recall' && stage !== 'node' && stage !== 'compression';
@@ -295,11 +251,6 @@ function CompletedProgress({ progress, usage = [] }: { progress: DialogueProgres
   );
 }
 
-/** 去掉"问：/复述："这类显式前缀。 */
-function stripPrefix(text: string): string {
-  return text.replace(/^(问|复述)[：:]\s*/, '').trim();
-}
-
 function noteLookupStatus(status: unknown): string | undefined {
   if (status === 'empty') return '未找到相关笔记';
   return typeof status === 'string' && status !== 'ok' ? '本轮笔记检索未完成' : undefined;
@@ -325,24 +276,8 @@ function readWebReferences(value: unknown): WebReference[] | undefined {
   });
 }
 
-const STUDY_STAGE: Record<string, string> = {
-  unknown: '未开始',
-  queued: '待讲解',
-  explained: '待复述',
-  judging: '待确认',
-  confirmed: '已掌握',
-  declared_known: '已了解',
-  blocked: '待重试',
-  parked: '已搁置',
-};
-
-/**
- * 普通对话与已有学习会话。
- *
- * 流程：说"我想学 X" → Agent 排路径 → 你点头 → 自动建图入队 → 逐个讲解/复述/判定。
- * 聊天是外壳；预算、未定义词、强制停滞仍由 Java 内核独立执行。
- */
 export default function ChatView({
+  opening, onOpeningConsumed,
   conversationId,
   submittedTurns,
   conversationTitle,
@@ -352,6 +287,8 @@ export default function ChatView({
   onOpenNote,
   onOpenLibrary,
 }: {
+  opening?: string;
+  onOpeningConsumed?: () => void;
   conversationId: string | null;
   submittedTurns: Set<string>;
   conversationTitle?: string;
@@ -362,7 +299,8 @@ export default function ChatView({
   onOpenLibrary: (id: string, page?: number) => void;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(opening ?? '');
+  const pendingOpening = useRef(opening);
   const [nodeModel, setNodeModel] = useState(readNodeModel);
   const [composerOptionsOpen, setComposerOptionsOpen] = useState(false);
   const [attachmentPicker, setAttachmentPicker] = useState(false);
@@ -370,10 +308,6 @@ export default function ChatView({
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [attachmentError, setAttachmentError] = useState('');
   const attachmentInput = useRef<HTMLInputElement>(null);
-  const [planNextMessage, setPlanNextMessage] = useState(false);
-  const [session, setSession] = useState<Session | null>(null);
-  const [term, setTerm] = useState<Term | null>(null);
-  const [recitationId, setRecitationId] = useState<string | null>(null);
   const [noteSource, setNoteSource] = useState<NoteSource | null>(null);
   const [restoredTitle, setRestoredTitle] = useState<string>();
   const [restoring, setRestoring] = useState(conversationId !== null);
@@ -399,8 +333,6 @@ export default function ChatView({
   useEffect(() => () => {
     if (previewFrame.current !== null) cancelAnimationFrame(previewFrame.current);
   }, []);
-  const [finished, setFinished] = useState(false);
-  const lastTermRef = useRef<string | null>(null);
   const seq = useRef(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -409,7 +341,7 @@ export default function ChatView({
   const [recentUsage, setRecentUsage] = useState<HarnessCall[]>();
   const turnUsage = useRef<HarnessCall[]>([]);
   const latestUsage = recentUsage ?? msgs.slice().reverse().flatMap((message) =>
-    (message.kind === 'agent' || message.kind === 'plan' || message.kind === 'note') && message.usage
+    (message.kind === 'agent' || message.kind === 'note') && message.usage
       ? [message.usage] : [])[0];
   const turns = msgs.filter((message) => message.kind === 'user');
 
@@ -491,7 +423,7 @@ export default function ChatView({
               keepWatching ||= task.state === 'running';
               restored.push({ id: ++n, kind: 'task', messageId: row.id, text: row.content, state: task.state,
                 detail: task.state === 'failed' ? task.message
-                  : task.stage === 'note' ? draftingLabel : task.stage === 'plan' ? planningLabel : thinkingLabel,
+                  : task.stage === 'note' ? draftingLabel : thinkingLabel,
                 startedAt: taskClocks.get(row.id),
                 stages: task.state === 'running' ? task.stages?.filter(isDialogueProgressEvent) : undefined });
             } else if (task?.state === 'completed' && task.result?.draft) {
@@ -515,7 +447,6 @@ export default function ChatView({
               libraryReferences: restoredLibraryReferences(meta?.libraryReferences),
               webStatus: webLookupStatus(meta?.toolTrace),
               diagram: readTeachingDiagram(meta?.diagram),
-              lessonTermId: typeof meta?.lessonTermId === 'string' ? meta.lessonTermId : undefined,
               usage: readHarnessUsage(meta?.usage),
               progress: duration(elapsedMs) ? {
                 stages, elapsedMs, firstTextMs: duration(meta?.firstTextMs) ? meta.firstTextMs : undefined,
@@ -530,28 +461,13 @@ export default function ChatView({
               tone: meta?.tone === 'ok' || meta?.tone === 'warn' ? meta.tone : undefined,
             });
           } else if (row.role === 'plan' && meta !== null) {
-            restored.push({
-              id: n,
-              kind: 'plan',
-              goal: String(meta.goal ?? ''),
-              plan: meta.plan as Plan,
-              usage: readHarnessUsage(meta.usage),
-              state: meta.state === 'cancelled' ? 'cancelled'
-                : meta.state === 'pending' && meta.restorable === true ? 'pending' : 'done',
-              messageId: row.id,
-            });
+            restored.push({ id: n, kind: 'system', text: row.content });
           }
         }
         seq.current = Math.max(seq.current, n);
         setMsgs(restored);
         setRestoreError(null);
 
-        if (detail?.currentSessionId) {
-          const savedSession = await refresh(detail.currentSessionId);
-          if (active) setFinished(savedSession.status === 'completed');
-        } else if (initial && source !== null && !restored.some((message) => message.kind === 'plan')) {
-          setInput('我想学这段笔记里的核心概念');
-        }
       } catch (cause) {
         if (active) setRestoreError(cause instanceof Error ? cause.message : String(cause));
         keepWatching ||= !initial;
@@ -574,19 +490,6 @@ export default function ChatView({
       return persist(kind === 'user' ? 'you' : kind, text, tone === undefined ? undefined : { tone });
     },
     [nextId, persist],
-  );
-
-  const sayPlan = useCallback(
-    async (goal: string, plan: Plan, usage?: HarnessCall[]) => {
-      const saved = conversationId === null ? undefined
-        : await appendMessage(conversationId, 'plan', `路径：${goal}`, {
-            goal, plan, state: 'pending', restorable: true, usage,
-          });
-      const id = nextId();
-      setMsgs((prev) => [...prev, { id, kind: 'plan', goal, plan, state: 'pending', messageId: saved?.id, usage }]);
-      if (saved !== undefined) onConversationTouched();
-    },
-    [conversationId, nextId, onConversationTouched],
   );
 
   const patch = useCallback((id: number, update: (m: Msg) => Msg) => {
@@ -633,23 +536,9 @@ export default function ChatView({
     textarea.style.height = `${textarea.scrollHeight}px`;
   }, [input]);
 
-  const refresh = useCallback(async (sessionId: string) => {
-    const s = await getSession(sessionId);
-    setSession(s);
-    setRecitationId(s.pendingRecitationId ?? null);
-    if (s.currentTermId !== undefined) {
-      lastTermRef.current = s.currentTermId;
-    }
-    setTerm(s.currentTermId !== undefined ? await getTerm(s.currentTermId) : null);
-    return s;
-  }, []);
-
-  const status = session?.currentTermStatus ?? term?.status ?? 'idle';
-
   useAttachmentStatus(attachments, setAttachments);
 
   function attach(file: LibraryFile) {
-    setPlanNextMessage(false);
     setAttachments((files) => files.some((item) => item.id === file.id) || files.length >= 6 ? files : [...files, file]);
   }
 
@@ -710,141 +599,13 @@ export default function ChatView({
     }
   }
 
-  async function doTeach(termId: string, reteach = false) {
-    const id = nextId();
-    const ownsTracking = conversationId !== null && !submittedTurns.has(conversationId);
-    if (ownsTracking) submittedTurns.add(conversationId);
-    setMsgs((prev) => [...prev, { id, kind: 'system', text: '正在准备讲解…', pending: true }]);
-    let settled = false;
-    let savedExplanation: ReturnType<typeof persist>;
-    const startedAt = performance.now();
-    const stages: DialogueProgressEvent[] = [];
-    let firstTextMs: number | undefined;
-
-    function replaceProgress(message: Msg) {
-      patch(id, (current) => current.kind === 'system' && current.pending ? message : current);
-    }
-
-    function showFailure(text: string) {
-      settled = true;
-      finishPreview();
-      replaceProgress({ id, kind: 'system', text, tone: 'warn' });
-      void persist('system', text, { tone: 'warn' });
-    }
-
-    try {
-      await teachStream(termId, {
-        onStage: (stage) => {
-          stages.push(stage);
-          setLiveStages([...stages]);
-        },
-        onReasoning: updateReasoning,
-        onPreview: (delta) => {
-          if (settled) return;
-          if (delta?.trim()) firstTextMs ??= performance.now() - startedAt;
-          updatePreview(delta);
-        },
-        onRetry: () => {
-          holdPreview();
-          if (!settled) replaceProgress({ id, kind: 'system', text: '正在调整讲解…', pending: true });
-        },
-        onDone: (result) => {
-          if (settled) return;
-          settled = true;
-          const thinking = reasoningText.current;
-          finishPreview();
-          const meta = result.newTerms.length > 0
-            ? `本段引入新术语：${result.newTerms.join('、')}（已入队）`
-            : undefined;
-          const references = result.materialReferences;
-          const diagram = result.diagram;
-          const lessonTermId = termId;
-          const usage = recordUsage(result.usage);
-          const webReferences = readWebReferences(result.webReferences);
-          const libraryReferences = restoredLibraryReferences(result.libraryReferences);
-          const webStatus = webLookupStatus(result.toolTrace);
-          const elapsedMs = performance.now() - startedAt;
-          const progress = { stages, elapsedMs, firstTextMs, receivedMs: elapsedMs, reasoning: thinking };
-          replaceProgress({
-            id, kind: 'agent', text: result.explanation, meta, references, webReferences, webStatus, diagram, lessonTermId, usage,
-            progress, libraryReferences,
-          });
-          savedExplanation = persist('agent', result.explanation,
-            { meta, references, webReferences, libraryReferences, toolTrace: result.toolTrace, diagram, lessonTermId, usage,
-              progressStages: stages, progressMs: elapsedMs, firstTextMs });
-          void suggestMerges(result.newTerms, result.newTermIds ?? [], termId);
-          if (references === undefined && (result.materials ?? []).length > 0) {
-            say('system', `参考了你的笔记：${result.materials?.join('、')}`, 'ok');
-          }
-        },
-        onAudit: (suspected) => {
-          const auditId = nextId();
-          setMsgs((prev) => [...prev, { id: auditId, kind: 'audit', items: suspected }]);
-        },
-        onError: (code, message, reason) => {
-          if (settled) return;
-          if (reason === 'TERM_UNDEFINED_USED') {
-            showFailure(reteach ? '这次讲解用了路径中还没讲过的术语，可以再次点击「重新讲解」。'
-              : '这次讲解反复用了路径中还没讲过的术语。输入「讲」可重试当前节点。');
-          } else if (code === 'AGENT_TEACH_UNAVAILABLE') {
-            showFailure(reteach ? '教学服务暂时不可用，稍后可重新讲解。' : '教学服务暂时不可用。输入「讲」可重试当前节点。');
-          } else if (code === 'STUDY_STATE_CHANGED') {
-            showFailure(message);
-          } else {
-            showFailure('这次没能生成通过检查的讲解，请重试。');
-          }
-        },
-      }, conversationId ?? undefined, nodeModel, reteach);
-    } catch {
-      if (!settled) showFailure('讲解连接中断，请重试。');
-    }
-    if (!settled) showFailure('讲解连接中断，请重试。');
-    setLiveStages([]);
-    await savedExplanation;
-    if (ownsTracking) submittedTurns.delete(conversationId);
-  }
-
-  /**
-   * 讲解引入了新词后，看看它和已有术语是不是同一个（同语言变体，阈值 0.70）。
-   * 只提示，绝不自动合并。
-   */
-  async function suggestMerges(names: string[], ids: string[], selfTermId: string) {
-    const found: {
-      sourceId: string; sourceName: string; targetId: string; targetName: string; similarity: number;
-    }[] = [];
-    for (let i = 0; i < ids.length; i++) {
-      try {
-        const result = await getSimilar(ids[i], 1, 0.7);
-        const hit: SimilarTerm | undefined = result.items[0];
-        if (hit !== undefined && hit.termId !== selfTermId) {
-          found.push({
-            sourceId: ids[i],
-            sourceName: names[i] ?? hit.display,
-            targetId: hit.termId,
-            targetName: hit.display,
-            similarity: hit.similarity,
-          });
-        }
-      } catch {
-        // 相似度不可用（未启用/服务异常）就跳过，不影响学习
-      }
-    }
-    if (found.length === 0) {
-      return;
-    }
-    const id = nextId();
-    setMsgs((prev) => [...prev, { id, kind: 'suggest', items: found, resolved: false }]);
-  }
-
-  /** 根据用户在对话里的请求生成笔记草稿。 */
-  async function draftNote(source: { termId: string } | { conversationId: string; messageId: string }) {
-    const scope = 'termId' in source ? source.termId : 'conversation';
+  async function draftNote(source: { conversationId: string; messageId: string }) {
+    const scope = 'conversation';
     const key = `notes-agent.draft-operation:${conversationId ?? 'current'}:${scope}`;
     try {
       const operationId = sessionStorage.getItem(key) ?? crypto.randomUUID();
       sessionStorage.setItem(key, operationId);
-      const draft = 'termId' in source ? await createNoteDraft(source.termId, operationId)
-        : await createConversationNoteDraft(source.conversationId, source.messageId, operationId);
+      const draft = await createConversationNoteDraft(source.conversationId, source.messageId, operationId);
       recordUsage(draft.usage);
       const id = nextId();
       setMsgs((prev) => [...prev, {
@@ -880,145 +641,13 @@ export default function ChatView({
     }
   }
 
-  /** 审计建议的词：登记进待解释队列（存在则复用）。 */
-  async function adoptSuspected(name: string) {
-    try {
-      const existing = await lookupTerm(name);
-      const id = existing?.id ?? (await createTerm(name)).id;
-      await enqueueTerm(id);
-      say('system', `已把「${name}」加入待解释队列。`, 'ok');
-    } catch (cause) {
-      say('system', `登记失败：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
-    }
-  }
-
-  async function doMerge(targetId: string, sourceId: string, msgId: number) {
-    try {
-      await mergeTerm(targetId, sourceId);
-      say('system', '已合并：新词变成了旧词的别名，不再单独学习。', 'ok');
-      patch(msgId, (m) => (m.kind === 'suggest' ? { ...m, resolved: true } : m));
-    } catch (cause) {
-      say('system', `合并失败：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
-    }
-  }
-
-  /** 按节点状态决定"要不要讲"——已讲过的不再调 teach（会撞状态机）。 */
-  async function enterCurrent(sessionId: string) {
-    const { currentTermId } = await refresh(sessionId);
-    if (currentTermId === undefined) {
-      setFinished(true);
-      say('system', '这个目标的全部前置都已确认，学习完成。想深入了解，可以说「展开讲讲…」。', 'ok');
-      return;
-    }
-
-    let s = (await refresh(sessionId)).currentTermStatus ?? 'queued';
-    if (s === 'unknown') {
-      await enqueueTerm(currentTermId);
-      s = (await refresh(sessionId)).currentTermStatus ?? 'queued';
-    }
-
-    if (s === 'queued') {
-      await doTeach(currentTermId);
-      await refresh(sessionId);
-    } else if (s === 'explained') {
-      say('system', '这个节点已经讲解过，可以直接复述。', 'warn');
-    } else if (s === 'judging') {
-      say('system', '上次复述已通过判定，回一句「会了」即可确认。', 'warn');
-    } else if (s === 'confirmed') {
-      say('system', '这个节点已掌握，回一句「下一个」继续。');
-    }
-  }
-
-  async function askPlan(goal: string, studyHandoffId?: string) {
-    setBusyLabel(planningLabel);
-    setLiveStages([]);
-    const planConversation = studyHandoffId !== undefined || noteSource !== null
-      ? conversationId ?? undefined : undefined;
-    const result = await proposeGoal(goal, planConversation, studyHandoffId);
-    await sayPlan(goal, result.plan, recordUsage(result.usage));
-  }
-
-  async function acceptPlan(id: number, goal: string, plan: Plan, messageId?: string) {
-    turnUsage.current = [];
-    setBusy(true);
-    try {
-      const applied = await applyGoal(goal, plan);
-      const started = await startSession(applied.goalTermId);
-      if (conversationId !== null && messageId !== undefined) {
-        await updatePlanState(conversationId, messageId, started.sessionId);
-      }
-      patch(id, (m) => (m.kind === 'plan' ? { ...m, state: 'done' } : m));
-      say(
-        'system',
-        `已加入图谱（新建 ${applied.createdNodes} 个节点、${applied.createdEdges} 条关系），按顺序开始。`,
-        'ok',
-      );
-      setFinished(false);
-      await enterCurrent(started.sessionId);
-    } catch (cause) {
-      say('system', `应用路径失败：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function cancelPlan(id: number, messageId?: string) {
-    setBusy(true);
-    try {
-      if (conversationId !== null && messageId !== undefined) {
-        await updatePlanState(conversationId, messageId);
-      }
-      patch(id, (m) => (m.kind === 'plan' ? { ...m, state: 'cancelled' } : m));
-      say('system', '好，那就先不排路径。随时说「我想学…」。');
-      setFinished(true);
-    } catch (cause) {
-      say('system', cause instanceof Error ? cause.message : String(cause), 'warn');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  /** 掌握之后自动进入下一个节点（不用再手动输入"下一个"）。 */
-  async function advance(sessionId: string) {
-    const result = await nextStep(sessionId);
-    if (result.completed) {
-      setFinished(true);
-      say('system', '这个目标的全部前置都已确认，学习完成。想深入了解，可以说「展开讲讲…」。', 'ok');
-      return;
-    }
-    await enterCurrent(sessionId);
-  }
-
-  /** 自认掌握（R27）：判定未过时你说了算，但证据标记为 self。 */
-  async function doSelfConfirm() {
-    if (session?.currentTermId === undefined) {
-      return;
-    }
-    turnUsage.current = [];
-    setBusy(true);
-    try {
-      await selfConfirm(session.currentTermId);
-      say('system', '已标记为掌握（自认，无判定证据）。', 'ok');
-      await refresh(session.sessionId);
-      await advance(session.sessionId);
-    } catch (cause) {
-      say('system', `自认掌握失败：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function reteachCurrent() {
-    const currentTermId = session?.currentTermId;
-    if (busy || restoring || currentTermId === undefined) return;
-    turnUsage.current = [];
-    setBusy(true);
-    try {
-      await doTeach(currentTermId, true);
-    } finally {
-      setBusy(false);
-    }
-  }
+  useEffect(() => {
+    if (!pendingOpening.current || restoring) return;
+    const text = pendingOpening.current;
+    pendingOpening.current = undefined;
+    onOpeningConsumed?.();
+    if (!restoreError && !msgs.length && input === text) void send();
+  }, [restoring, restoreError, msgs, input, onOpeningConsumed]);
 
   async function send() {
     const text = input.trim() || (attachments.length ? '请阅读我附上的文件，并概括主要内容。' : '');
@@ -1032,7 +661,6 @@ export default function ChatView({
     setInput('');
     setAttachments([]);
     setAttachmentError('');
-    setPlanNextMessage(false);
     setComposerOptionsOpen(false);
     const tracked = conversationId !== null;
     if (tracked) submittedTurns.add(conversationId);
@@ -1043,10 +671,6 @@ export default function ChatView({
     setBusy(true);
     let sourceMessageId: string | undefined;
     try {
-      if (planNextMessage && conversationId === null) {
-        await askPlan(text);
-        return;
-      }
       const saved = await savedUserTurn;
       sourceMessageId = saved?.id;
       if (libraryAttachments.length && sourceMessageId === undefined) {
@@ -1056,39 +680,18 @@ export default function ChatView({
         setAttachmentError('带附件的消息没有保存，请重试');
         return;
       }
-      if (planNextMessage && sourceMessageId === undefined) {
-        say('system', '这条消息没有保存。请重新开启规划并发送。', 'warn');
-        return;
-      }
-
-      let recentLessonTerm: string | undefined;
-      let previousLessonTerm: string | undefined;
-      const currentTerm = session?.currentTermId ?? lastTermRef.current;
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        const message = msgs[i];
-        if (message.kind === 'agent' && message.lessonTermId !== undefined) {
-          recentLessonTerm ??= message.lessonTermId;
-          if (message.lessonTermId !== (currentTerm ?? recentLessonTerm)) {
-            previousLessonTerm = message.lessonTermId;
-            break;
-          }
-        }
-      }
-      const contextTerm = currentTerm ?? recentLessonTerm;
       const startedAt = performance.now();
       const stages: DialogueProgressEvent[] = [];
       let firstTextMs: number | undefined;
-      setBusyLabel(planNextMessage ? planningLabel : thinkingLabel);
+      setBusyLabel(thinkingLabel);
       const result = await respondToDialogue(text, conversationId ?? undefined, (stage) => {
         if (stage === 'note') {
           setBusyLabel(draftingLabel);
-        } else if (stage === 'plan') {
-          setBusyLabel(planningLabel);
         } else {
           stages.push(stage);
           setLiveStages([...stages]);
         }
-      }, session?.sessionId, sourceMessageId, planNextMessage ? undefined : nodeModel, planNextMessage || undefined, (delta) => {
+      }, sourceMessageId, nodeModel, (delta) => {
         if (delta?.trim()) firstTextMs ??= performance.now() - sentAt;
         updatePreview(delta);
       }, updateReasoning);
@@ -1098,13 +701,6 @@ export default function ChatView({
       const receivedAt = performance.now();
       const usage = recordUsage(result.usage);
       setLiveStages([]);
-      if (result.action === 'plan') {
-        const id = nextId();
-        setMsgs((prev) => [...prev, { id, kind: 'plan', state: 'pending', goal: result.goal,
-          plan: result.plan, messageId: result.messageId, usage }]);
-        if (conversationId !== null) onConversationTouched();
-        return;
-      }
       if (result.action === 'note') {
         const noteUsage = recordUsage(result.noteUsage) ?? usage;
         if (result.draft) {
@@ -1116,10 +712,6 @@ export default function ChatView({
       if (result.action === 'processing' || result.action === 'failed') {
         setRestoring(true);
         setRestoreRevision((value) => value + 1);
-        return;
-      }
-      if (result.action === 'study') {
-        await askPlan(result.goal, result.studyHandoffId);
         return;
       }
       if (result.action === 'reply') {
@@ -1150,67 +742,6 @@ export default function ChatView({
         return;
       }
 
-      if (intent === 'note_current' || intent === 'note_previous') {
-        const source = intent === 'note_previous' ? previousLessonTerm
-          : status === 'queued' || status === 'unknown' ? undefined : contextTerm;
-        if (source === undefined) {
-          say('system', '这段对话还没有可以整理的讲解。学完一个节点后，可以说「帮我把刚才的讲解整理成笔记」。');
-        } else {
-          setBusyLabel(draftingLabel);
-          await draftNote({ termId: source });
-        }
-        return;
-      }
-
-      if (session?.status !== 'active' || session.currentTermId === undefined) {
-        say('system', '这个操作需要一个正在学习的节点。');
-      } else if (status === 'queued' && intent === 'teach') {
-        if (session.currentTermId !== undefined) {
-          await doTeach(session.currentTermId);
-          await refresh(session.sessionId);
-        }
-      } else if (status === 'explained' && intent === 'recite') {
-        const currentId = session.currentTermId as string;
-        setBusyLabel('正在检查复述');
-        const result = await restate(currentId, stripPrefix(text), `${currentId}-${Date.now()}`, session.sessionId);
-        if (result.status === 'judging') {
-          say('system', '判定通过。觉得讲清楚了，就回一句「会了」确认掌握。', 'ok');
-        } else if (result.status === 'blocked') {
-          say('system', '判定服务不可用，已阻塞（不会假装通过）。', 'warn');
-        } else {
-          const missing = result.missingElements?.join('、') ?? '';
-          say(
-            'system',
-            `没讲到位${missing === '' ? '' : `：缺 ${missing}`}。只指出缺什么，不补新内容——再试一次。`,
-            'warn',
-          );
-        }
-        await refresh(session.sessionId);
-      } else if (status === 'judging' && intent === 'confirm') {
-        if (recitationId === null) {
-          say('system', '暂时找不到通过判定的复述记录，请重新打开此对话。', 'warn');
-        } else {
-          await confirmMastery(session.currentTermId as string, recitationId);
-          setRecitationId(null);
-          say('system', '已确认掌握（有复述与判定证据）。', 'ok');
-          await refresh(session.sessionId);
-          await advance(session.sessionId);
-        }
-      } else if (status === 'confirmed' && intent === 'advance') {
-        const result = await nextStep(session.sessionId);
-        if (result.completed) {
-          setFinished(true);
-          say('system', '这个目标的全部前置都已确认，学习完成。想深入了解，可以说「展开讲讲…」。', 'ok');
-        } else {
-          await enterCurrent(session.sessionId);
-        }
-      } else if (status === 'blocked' && intent === 'retry') {
-        await retryBlocked(session.currentTermId as string);
-        say('system', '已回到待复述，可以再试一次。');
-        await refresh(session.sessionId);
-      } else {
-        say('system', '这个操作现在无法执行。你可以继续提问，或说明你想做什么。');
-      }
     } catch (cause) {
       if (sourceMessageId !== undefined && !(cause instanceof ApiRequestError)) {
         setRestoring(true);
@@ -1237,9 +768,8 @@ export default function ChatView({
       await respondToDialogue(message.text, conversationId, (stage) => {
         patch(message.id, (current) => current.kind !== 'task' ? current
           : stage === 'note' ? { ...current, detail: draftingLabel }
-            : stage === 'plan' ? { ...current, detail: planningLabel }
             : { ...current, stages: [...(current.stages ?? []), stage] });
-      }, session?.sessionId, message.messageId, undefined, undefined, updatePreview, updateReasoning);
+      }, message.messageId, undefined, updatePreview, updateReasoning);
     } catch {
       // Reconcile against the server even if the stream ended before the task.
     } finally {
@@ -1251,21 +781,8 @@ export default function ChatView({
     }
   }
 
-  const placeholder =
-    finished || session === null
-      ? '说说你的想法，或直接提问'
-      : status === 'explained'
-        ? '直接提问、复述，或说「帮我记笔记」'
-        : status === 'judging'
-          ? '输入「会了」确认掌握'
-          : status === 'confirmed'
-            ? '输入「下一个」继续'
-            : status === 'blocked'
-              ? '输入「重试」重新开始判定，或继续提问'
-              : '输入「讲」让 Agent 开始讲解';
-
-  const title = term?.names.find((name) => name.kind === 'canonical')?.display
-    ?? conversationTitle ?? restoredTitle ?? '新对话';
+  const placeholder = '说说你的想法，或直接提问';
+  const title = conversationTitle ?? restoredTitle ?? '新对话';
   const streamingReply = preview.trim() ? (
     <>
       {revisingPreview && <p className="msg-meta" role="status">正在校订，下面是上一稿预览</p>}
@@ -1281,11 +798,6 @@ export default function ChatView({
         <div className="chat-heading">
           {headerStart}
           <h1 className="chat-title" title={title}>{title}</h1>
-          {session?.status === 'completed' || (finished && status === 'confirmed')
-            ? <span className="badge status-confirmed">学习完成</span>
-            : term !== null && STUDY_STAGE[status] && (
-              <span className={`badge status-${status}`}>{STUDY_STAGE[status]}</span>
-            )}
         </div>
         <div className="chat-header-actions">{headerActions}</div>
       </header>
@@ -1366,107 +878,6 @@ export default function ChatView({
               </div>
             );
           }
-          if (m.kind === 'audit') {
-            return (
-              <div key={m.id} className="msg msg-agent">
-                <div className="avatar">A</div>
-                <div className="msg-body plan-card">
-                  <div className="plan-head">这段讲解里可能还引入了这些概念</div>
-                  {m.items.map((it) => (
-                    <div key={it.name} className="suggest-row">
-                      <span>
-                        「{it.name}」
-                        {it.why !== '' && <span className="muted">　{it.why}</span>}
-                      </span>
-                      <button
-                        className="chip"
-                        disabled={busy}
-                        onClick={() => void adoptSuspected(it.name)}
-                      >
-                        + 入队
-                      </button>
-                    </div>
-                  ))}
-                  <div className="muted">不处理也没关系——它们只是提示。</div>
-                </div>
-              </div>
-            );
-          }
-          if (m.kind === 'suggest') {
-            return (
-              <div key={m.id} className="msg msg-agent">
-                <div className="avatar">A</div>
-                <div className="msg-body plan-card">
-                  <div className="plan-head">这两个可能是同一个概念</div>
-                  {m.items.map((it) => (
-                    <div key={it.sourceId} className="suggest-row">
-                      <span>
-                        「{it.sourceName}」和已有的「{it.targetName}」很像（
-                        {it.similarity.toFixed(2)}）
-                      </span>
-                      {!m.resolved && (
-                        <button
-                          className="chip"
-                          disabled={busy}
-                          onClick={() => void doMerge(it.targetId, it.sourceId, m.id)}
-                        >
-                          合并为别名
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                  <div className="muted">
-                    {m.resolved ? '已合并。' : '「分开」就什么都不用做——它们会各自学习。'}
-                  </div>
-                </div>
-              </div>
-            );
-          }
-          if (m.kind === 'plan') {
-            return (
-              <div key={m.id} className="msg msg-agent">
-                <div className="avatar">A</div>
-                <div className="msg-body plan-card learning-plan">
-                  <h2 className="plan-head">为了学会「{m.plan.goal || m.goal}」</h2>
-                  <ol className="plan-order">
-                    {m.plan.order.map((name, i) => {
-                      const node = m.plan.nodes.find((n) => n.name === name);
-                      return (
-                        <li key={name}>
-                          <span className="plan-index">{i + 1}</span>
-                          <strong>{name}</strong>
-                          {node?.why ? <span className="plan-why">{node.why}</span> : null}
-                          {node?.focus ? <span className="plan-why">重点 · {node.focus}</span> : null}
-                          {node?.nextUse ? <span className="plan-why">后续用途 · {node.nextUse}</span> : null}
-                        </li>
-                      );
-                    })}
-                  </ol>
-                  <details className="plan-details">
-                    <summary>查看路径图</summary>
-                    <PlanGraph plan={m.plan} />
-                  </details>
-                  {m.state === 'pending' && (
-                    <div className="plan-actions">
-                      <button
-                        className="primary"
-                        disabled={busy}
-                        onClick={() => void acceptPlan(m.id, m.goal, m.plan, m.messageId)}
-                      >
-                        就这样，开始
-                      </button>
-                      <button className="ghost" disabled={busy} onClick={() => void cancelPlan(m.id, m.messageId)}>
-                        先等等
-                      </button>
-                    </div>
-                  )}
-                  {m.state === 'done' && <p className="ok">已加入图谱。</p>}
-                  {m.state === 'cancelled' && <p className="muted">未采用。</p>}
-                </div>
-              </div>
-            );
-          }
-
           if (m.kind === 'system' && m.pending) {
             return <ThinkingMessage reasoning={reasoning} key={m.id} label={m.text} stages={liveStages}>
               {streamingReply}
@@ -1573,30 +984,6 @@ export default function ChatView({
           event.currentTarget.value = '';
           if (files.length) void attachUploads(files);
         }} />
-        <div className="quick-actions">
-          {(status === 'explained' || status === 'blocked') && (
-            <button className="chip" disabled={busy} onClick={() => void doSelfConfirm()}>
-              我确实懂了（自认掌握）
-            </button>
-          )}
-          {status === 'explained' && session?.currentTermId && (
-            <button className="chip" disabled={busy || restoring} onClick={() => void reteachCurrent()}>
-              重新讲解
-            </button>
-          )}
-          {status === 'judging' && (
-            <button className="chip stage-action" disabled={busy || recitationId === null}
-                    onClick={() => setInput('会了')}>
-              判定已通过 → 回「会了」确认
-            </button>
-          )}
-          {(status === 'queued' || status === 'explained') && (
-            <button className="chip" disabled={busy} onClick={() => setFinished(true)}>
-              先不学了
-            </button>
-          )}
-        </div>
-
         <div className={`chat-input${attachments.length || uploadingAttachments || attachmentError ? ' chat-input-with-files' : ''}`}>
           {(attachments.length > 0 || uploadingAttachments || attachmentError) && <div className="chat-document-attachments">
             {attachments.map((file) => <ChatAttachment key={file.id} file={file}
@@ -1619,7 +1006,7 @@ export default function ChatView({
             <button type="button" className="chat-options-toggle" aria-label="对话选项"
                     aria-expanded={composerOptionsOpen} disabled={restoring || busy}
                     onClick={() => setComposerOptionsOpen((open) => !open)}>
-              <Plus size={18} strokeWidth={1.7} aria-hidden="true" />{planNextMessage && <span>规划</span>}
+              <Plus size={18} strokeWidth={1.7} aria-hidden="true" />
             </button>
             {composerOptionsOpen && (
               <div className="chat-options-panel" role="group" aria-label="对话操作">
@@ -1631,11 +1018,6 @@ export default function ChatView({
                   onClick={() => { setComposerOptionsOpen(false); setAttachmentPicker(true); }}>
                   <ComposerIcon kind="library" />从知识库选择
                 </button>
-                <button type="button" disabled={attachments.length > 0} onClick={() => {
-                  setPlanNextMessage((active) => !active);
-                  setComposerOptionsOpen(false);
-                  composerRef.current?.focus();
-                }}><ComposerIcon kind="plan" />{planNextMessage ? '取消规划模式' : '开启学习规划'}</button>
               </div>
             )}
           </div>
@@ -1644,7 +1026,7 @@ export default function ChatView({
             rows={1}
             aria-label="消息输入"
             value={input}
-            placeholder={planNextMessage ? '输入想规划的学习主题' : placeholder}
+            placeholder={placeholder}
             onChange={(e) => setInput(e.target.value)}
             onPaste={(event) => {
               const files = filesFromClipboard(event.clipboardData);

@@ -10,7 +10,7 @@ PROPOSER_VERSION = "proposer-system-v6"
 JUDGE_VERSION = "judge-system-v1"
 RUBRIC_VERSION = "judge-rubric-v2"
 PLAN_VERSION = "plan-system-v6"
-GENERAL_VERSION = "conversation-v8"
+GENERAL_VERSION = "conversation-v17"
 NODE_VERSION = "dialogue-node-v31"
 ASK_VERSION = "ask-system-v11"
 AUDIT_VERSION = "audit-system-v1"
@@ -18,8 +18,16 @@ NOTE_VERSION = "note-system-v2"
 PROFILE_ANALYSIS_ROLE = "profile_analysis"
 
 
+def render_system(template: str) -> str:
+    marker = "{{personal-evidence-v1}}"
+    if marker not in template:
+        return template
+    rules = (PROMPT_DIR / "personal-evidence-v1.md").read_text(encoding="utf-8")
+    return template.replace(marker, rules.rstrip())
+
+
 def _read(name: str) -> str:
-    return (PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8")
+    return render_system((PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8"))
 
 
 def proposer_system() -> str:

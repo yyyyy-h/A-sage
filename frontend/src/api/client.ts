@@ -72,16 +72,6 @@ export function readDialogueToolResult(event: DialogueProgressEvent) {
   const match = toolResultPattern.exec(event);
   return match ? { stage: match[1] as DialogueToolStage, status: match[2] as ToolOutcome, count: Number(match[3]) } : undefined;
 }
-export type StudyAction = 'recite' | 'note_current' | 'note_previous' | 'note_conversation' | 'teach' | 'confirm' | 'advance' | 'retry';
-export type LearningPreferences = { structure: string; examples: string; pace: string };
-export type LearningPreferenceSuggestion = {
-  field: keyof LearningPreferences; text: string; conversations: number; evidence: string[];
-};
-export const getLearningPreferences = () => api<LearningPreferences>('/api/learning-preferences');
-export const getLearningPreferenceSuggestions = () =>
-  api<LearningPreferenceSuggestion[]>('/api/learning-preferences/suggestions');
-export const saveLearningPreferences = (preferences: LearningPreferences) =>
-  api<LearningPreferences>('/api/learning-preferences', { method: 'PUT', body: JSON.stringify(preferences) });
 
 export type HarnessCall = {
   role: ModelStage | 'intent' | 'note' | 'study_plan';
@@ -123,9 +113,7 @@ type DialogueReply = (
   { action: 'reply'; answer: string; materialReferences?: NoteReference[]; webReferences?: WebReference[];
     libraryReferences?: LibraryReference[]; meta?: string; approach?: string; replyReadyMs?: number;
     toolTrace?: { tool: string; status: string } }
-  | { action: 'study'; goal: string; studyHandoffId?: string }
-  | { action: 'plan'; goal: string; plan: Plan; messageId: string }
-  | { action: 'workflow'; studyAction: StudyAction }
+  | { action: 'workflow'; studyAction: 'note_conversation' }
   | { action: 'note'; draft?: NoteDraft; noteUsage?: HarnessCall[] }
   | { action: 'processing' }
   | { action: 'failed'; message: string }
@@ -139,9 +127,9 @@ export type NodeModelSettings = {
 };
 
 export async function respondToDialogue(text: string, conversationId: string | undefined,
-                                        onStage: (stage: DialogueProgressEvent | 'note' | 'plan') => void,
-                                        sessionId?: string, sourceMessageId?: string,
-                                        nodeModel?: NodeModelSettings, planning?: boolean,
+                                        onStage: (stage: DialogueProgressEvent | 'note') => void,
+                                        sourceMessageId?: string,
+                                        nodeModel?: NodeModelSettings,
                                         onPreview?: (delta: string | null) => void,
                                         onReasoning?: (text: string) => void): Promise<DialogueReply> {
   const headers = new Headers({ Accept: 'text/event-stream', 'Content-Type': 'application/json' });
@@ -149,7 +137,7 @@ export async function respondToDialogue(text: string, conversationId: string | u
   const response = await fetch('/api/conversations/respond/stream', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ text, conversationId, sessionId, sourceMessageId, nodeModel, planning,
+    body: JSON.stringify({ text, conversationId, sourceMessageId, nodeModel,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   });
   if (!response.ok) {
@@ -160,7 +148,7 @@ export async function respondToDialogue(text: string, conversationId: string | u
   let reply: DialogueReply | undefined;
   await readEventStream(response, (event, data) => {
     const payload: unknown = JSON.parse(data);
-    if (event === 'stage' && (payload === 'note' || payload === 'plan' || isDialogueProgressEvent(payload))) onStage(payload);
+    if (event === 'stage' && (payload === 'note' || isDialogueProgressEvent(payload))) onStage(payload);
     if (event === 'reasoning' && typeof payload === 'string') onReasoning?.(payload);
     if (event === 'delta' && typeof payload === 'string') onPreview?.(payload);
     if (event === 'preview-reset') onPreview?.(null);
@@ -175,36 +163,6 @@ export async function respondToDialogue(text: string, conversationId: string | u
 }
 
 // ---------- 类型 ----------
-
-export type TermName = { display: string; kind: string };
-
-export type Term = {
-  id: string;
-  status: string;
-  definition: string | null;
-  names: TermName[];
-};
-
-export type Session = {
-  sessionId: string;
-  targetTermId: string;
-  status: string;
-  currentTermId?: string;
-  currentTermStatus?: string;
-  pendingRecitationId?: string;
-};
-
-export type ActionRequired = 'confirm_mastery' | 'revise';
-
-export type StudyResult = {
-  termId: string;
-  status: string;
-  recitationId?: string;
-  userActionRequired?: ActionRequired;
-  missingElements?: string[];
-};
-
-// ---------- 接口 ----------
 
 export const login = (username: string, password: string) =>
   api<{ expiresAt: string; user: { id: string; username: string } }>('/api/auth/login', {
@@ -228,58 +186,6 @@ export const saveAccountDeepSeek = (config: { model: AccountDeepSeekStatus['mode
 export const deleteAccountDeepSeek = () => api<AccountDeepSeekStatus>(accountDeepSeekPath, { method: 'DELETE' });
 export const testAccountDeepSeek = () => api<{ ok: boolean }>(accountDeepSeekPath + '/test', { method: 'POST' });
 
-export const listTerms = () => api<{ items: Term[]; total: number }>('/api/terms');
-
-export const getTerm = (id: string) => api<Term>(`/api/terms/${id}`);
-
-/** 按名字查术语；没找到返回 null（聊天入口据此决定是否创建）。 */
-export async function lookupTerm(name: string): Promise<Term | null> {
-  try {
-    return await api<Term>(`/api/terms/lookup?name=${encodeURIComponent(name)}`);
-  } catch (error) {
-    if (error instanceof ApiRequestError && error.status === 404) {
-      return null;
-    }
-    throw error;
-  }
-}
-
-export const createTerm = (name: string) =>
-  api<Term>('/api/terms', { method: 'POST', body: JSON.stringify({ name }) });
-
-export const enqueueTerm = (termId: string) =>
-  api<unknown>('/api/queue', { method: 'POST', body: JSON.stringify({ termId }) });
-
-export const startSession = (targetTermId: string) =>
-  api<Session>('/api/sessions', { method: 'POST', body: JSON.stringify({ targetTermId }) });
-
-export const getSession = (id: string) => api<Session>(`/api/sessions/${id}`);
-
-export const nextStep = (id: string) =>
-  api<{ completed: boolean; currentTermId?: string }>(`/api/sessions/${id}/next`, {
-    method: 'POST',
-  });
-
-export const explain = (
-  termId: string,
-  text: string,
-  newTerms: { name: string }[],
-) =>
-  api<{ status: string; newTermCount: number }>(`/api/terms/${termId}/explain`, {
-    method: 'POST',
-    body: JSON.stringify({ text, newTerms }),
-  });
-
-/** 让 Agent 讲解：模型生成 → 内核校验 → 不合格会带原因重试。 */
-export const teach = (termId: string) =>
-  api<{
-    status: string;
-    explanation: string;
-    newTerms: string[];
-    newTermCount: number;
-    agentAttempts: number;
-  }>(`/api/terms/${termId}/teach`, { method: 'POST' });
-
 export type TeachingDiagram = {
   knowledgeMap: string;
   mechanismSteps: { id: string; text: string }[];
@@ -296,56 +202,6 @@ export function readTeachingDiagram(value: unknown): TeachingDiagram | undefined
     return undefined;
   }
   return diagram as TeachingDiagram;
-}
-
-export type TeachStreamHandlers = {
-  onStage?: (stage: DialogueProgressEvent) => void;
-  onPreview?: (delta: string | null) => void;
-  onReasoning?: (text: string) => void;
-  /** 上一稿未通过校验，服务端正在重写。 */
-  onRetry?: () => void;
-  /** 讲解落库后的审计：可能"被引入但没声明"的概念词（只提示） */
-  onAudit?: (suspected: { name: string; why: string }[]) => void;
-  onDone: (result: {
-    status: string;
-    explanation: string;
-    diagram?: TeachingDiagram;
-    newTerms: string[];
-    newTermIds?: string[];
-    newTermCount: number;
-    /** 本次讲解参考了哪些笔记（RAG 命中） */
-    materials?: string[];
-    materialReferences?: NoteReference[];
-    webReferences?: WebReference[];
-    libraryReferences?: LibraryReference[];
-    toolTrace?: { tool: string; status: string };
-    usage?: unknown;
-  }) => void;
-  onError: (code: string, message: string, reason?: string) => void;
-};
-
-/**
- * 流式讲解（SSE）。
- *
- * delta 用于预览，done 提供校验并提交后的正式讲解。
- * 用 fetch 发送带会话标记的 POST 请求。
- */
-export async function teachStream(
-  termId: string, handlers: TeachStreamHandlers, conversationId?: string, nodeModel?: NodeModelSettings, reteach = false,
-): Promise<void> {
-  const headers = new Headers({ Accept: 'text/event-stream', 'Content-Type': 'application/json' });
-  headers.set('X-Notes-Session', 'cookie');
-  const response = await fetch(`/api/terms/${termId}/teach/stream`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ conversationId, nodeModel, reteach, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
-  });
-
-  if (!response.ok || response.body === null) {
-    throw new ApiRequestError(response.status, 'STREAM_FAILED', `HTTP ${response.status}`);
-  }
-
-  await readEventStream(response, (event, data) => handleTeachEvent(event, data, handlers));
 }
 
 export async function readEventStream(response: Response, onEvent: (event: string, data: string) => void) {
@@ -386,90 +242,6 @@ function handleBlock(block: string, onEvent: (event: string, data: string) => vo
   if (dataLines.length > 0) onEvent(event, dataLines.join('\n'));
 }
 
-function handleTeachEvent(event: string, data: string, handlers: TeachStreamHandlers): void {
-  try {
-    if (event === 'reasoning') {
-      const text: unknown = JSON.parse(data).text;
-      if (typeof text === 'string') handlers.onReasoning?.(text);
-      return;
-    }
-    if (event === 'delta' || event === 'preview-reset') {
-      const delta: unknown = event === 'delta' ? JSON.parse(data).text : null;
-      if (delta === null || typeof delta === 'string') handlers.onPreview?.(delta);
-      return;
-    }
-    if (event === 'stage') {
-      const stage: unknown = JSON.parse(data).stage;
-      if (isDialogueProgressEvent(stage)) handlers.onStage?.(stage);
-      return;
-    }
-    const payload = JSON.parse(data) as Record<string, unknown>;
-    if (event === 'audit') {
-      const list = (payload.suspected as { name?: string; why?: string }[] | undefined) ?? [];
-      handlers.onAudit?.(
-        list.map((x) => ({ name: String(x.name ?? ''), why: String(x.why ?? '') }))
-          .filter((x) => x.name !== ''),
-      );
-    } else if (event === 'retry') {
-      handlers.onRetry?.();
-    } else if (event === 'done') {
-      handlers.onDone({
-        status: String(payload.status ?? 'explained'),
-        explanation: String(payload.explanation ?? ''),
-        diagram: readTeachingDiagram(payload.diagram),
-        newTerms: (payload.newTerms as string[] | undefined) ?? [],
-        newTermIds: (payload.newTermIds as string[] | undefined) ?? [],
-        newTermCount: Number(payload.newTermCount ?? 0),
-        materials: (payload.materials as string[] | undefined) ?? [],
-        materialReferences: payload.materialReferences as NoteReference[] | undefined,
-        webReferences: payload.webReferences as WebReference[] | undefined,
-        libraryReferences: payload.libraryReferences as LibraryReference[] | undefined,
-        toolTrace: payload.toolTrace as { tool: string; status: string } | undefined,
-        usage: payload.usage,
-      });
-    } else if (event === 'error') {
-      handlers.onError(String(payload.code ?? 'AGENT_ERROR'), String(payload.message ?? '未知错误'),
-        typeof payload.reason === 'string' ? payload.reason : undefined);
-    }
-  } catch {
-    // 单个事件解析失败不影响后续
-  }
-}
-
-export const restate = (termId: string, text: string, idempotencyKey: string, sessionId?: string) =>
-  api<StudyResult>(`/api/terms/${termId}/restatement`, {
-    method: 'POST',
-    body: JSON.stringify({ text, idempotencyKey, sessionId }),
-  });
-
-export const confirmMastery = (termId: string, recitationId: string) =>
-  api<StudyResult>(`/api/terms/${termId}/confirm`, {
-    method: 'POST',
-    body: JSON.stringify({ recitationId }),
-  });
-
-/** 给术语登记别名 */
-export const addAlias = (termId: string, alias: string) =>
-  api<{ termId: string; alias: string; status: string }>(`/api/terms/${termId}/aliases`, {
-    method: 'POST',
-    body: JSON.stringify({ alias }),
-  });
-
-/** 把 sourceTermId 合并进本术语（有依赖/有复述会被拒） */
-export const mergeTerm = (targetTermId: string, sourceTermId: string) =>
-  api<{ targetTermId: string; targetName: string; mergedFrom: string; status: string }>(
-    `/api/terms/${targetTermId}/merge`,
-    { method: 'POST', body: JSON.stringify({ sourceTermId }) },
-  );
-
-export type SimilarTerm = { termId: string; display: string; similarity: number };
-
-/** 与某个术语最相近的其他术语（默认阈值 0.70） */
-export const getSimilar = (termId: string, k = 1, threshold = 0.7) =>
-  api<{ items: SimilarTerm[]; total: number; threshold: number; enabled: boolean }>(
-    `/api/terms/${termId}/similar?k=${k}&threshold=${threshold}`,
-  );
-
 export type MindMap = { topic: string; branches: { label: string; items: string[] }[] };
 
 export type NoteDraft = {
@@ -485,12 +257,6 @@ export type NoteDraft = {
 };
 
 /** 为术语生成笔记草稿（用最近一次讲解原文） */
-export const createNoteDraft = (termId: string, operationId: string) =>
-  api<NoteDraft>(`/api/terms/${termId}/note-draft`, {
-    method: 'POST',
-    headers: { 'Idempotency-Key': operationId },
-  });
-
 export const createConversationNoteDraft = (conversationId: string, sourceMessageId: string, operationId: string) =>
   api<NoteDraft>('/api/notes/conversation-draft', {
     method: 'POST',
@@ -511,73 +277,6 @@ export const adoptNote = (noteId: string) =>
   }>(`/api/notes/${noteId}/adopt`, { method: 'POST' });
 
 /** 追问：答疑不改变学习状态。 */
-export const ask = (termId: string, question: string, mode: 'brief' | 'deep' = 'brief', conversationId?: string,
-                    sourceMessageId?: string) =>
-  api<{
-    termId: string;
-    status: string;
-    answer: string;
-    newTerms: string[];
-    mode: string;
-    warnings?: string[];
-    expandedPrerequisite?: string;
-    toolTrace?: {
-      callId: string; tool: string; version: number; status: string; elapsedMs: number;
-    };
-    savedReturnPoint?: boolean;
-    resumedOriginalLesson?: boolean;
-    nodeCorrectionVersion?: number;
-    usage?: unknown;
-    materials?: string[];
-    materialReferences?: NoteReference[];
-  }>(
-    `/api/terms/${termId}/ask`,
-    { method: 'POST', body: JSON.stringify({ question, style: mode, conversationId, sourceMessageId }) },
-  );
-
-/** 自认掌握：判定未通过时，用户宣布自己会了（证据标记 self）。 */
-export const selfConfirm = (termId: string) =>
-  api<StudyResult>(`/api/terms/${termId}/self-confirm`, { method: 'POST' });
-
-export const retryBlocked = (termId: string) =>
-  api<StudyResult>(`/api/terms/${termId}/retry`, { method: 'POST' });
-
-// ---------- 目标分解 ----------
-
-export type PlanNode = { name: string; status: string; why: string; focus?: string; nextUse?: string };
-export type PlanEdge = { from: string; to: string; type: string; why: string };
-export type Plan = {
-  goal: string;
-  nodes: PlanNode[];
-  edges: PlanEdge[];
-  order: string[];
-  rationale: string;
-  studyHandoffId?: string;
-};
-
-/** 让 Agent 规划一条学习路径（不落库）。 */
-export const proposeGoal = (goal: string, conversationId?: string, studyHandoffId?: string) =>
-  api<{ goal: string; plan: Plan; usage?: unknown }>('/api/goals/propose', {
-    method: 'POST',
-    body: JSON.stringify({ goal, conversationId, studyHandoffId }),
-  });
-
-/** 你点头后落库：建节点、建计划边、自动入队。 */
-export const applyGoal = (goal: string, plan: Plan) =>
-  api<{
-    goal: string;
-    goalTermId: string;
-    createdNodes: number;
-    createdEdges: number;
-    order: string[];
-  }>('/api/goals/apply', {
-    method: 'POST',
-    body: JSON.stringify({ goal, plan }),
-  });
-
-
-// ---------- 多会话 ----------
-
 export type NoteReference = { noteId: string; title: string };
 export type WebReference = { url: string; title: string };
 export type NoteSource = NoteReference & { excerpt: string };
@@ -617,44 +316,14 @@ export const listMessages = (conversationId: string) =>
   );
 
 /** 从一句话里认出已有术语（确定性，不调模型） */
-export async function resolveTerm(text: string): Promise<{ termId: string; display: string; status: string } | null> {
-  try {
-    return await api<{ termId: string; display: string; status: string }>(
-      `/api/terms/resolve?text=${encodeURIComponent(text)}`,
-    );
-  } catch (error) {
-    if (error instanceof ApiRequestError && error.status === 404) {
-      return null;
-    }
-    throw error;
-  }
-}
-
 export type ConversationDetail = {
   id: string;
   title: string;
-  currentSessionId: string | null;
-  lastRecitationId: string | null;
   noteSource?: NoteSource | null;
 };
 
 export const getConversation = (id: string) =>
   api<ConversationDetail>(`/api/conversations/${id}`);
-
-export const patchStudyState = (
-  id: string,
-  state: { sessionId?: string; recitationId?: string },
-) =>
-  api<ConversationDetail>(`/api/conversations/${id}/study-state`, {
-    method: 'PATCH',
-    body: JSON.stringify(state),
-  });
-
-export const updatePlanState = (conversationId: string, messageId: string, sessionId?: string) =>
-  api<void>(`/api/conversations/${conversationId}/messages/${messageId}/plan-state`, {
-    method: 'PATCH',
-    body: JSON.stringify({ sessionId }),
-  });
 
 export const appendMessage = (
   conversationId: string,

@@ -4,6 +4,7 @@ export type AppRoute = { view: RailView; id: string | null; page?: number; folde
 
 export function readRoute(): AppRoute {
   const path = window.location.pathname.replace(/\/$/, '');
+  if (!path) return { view: 'home', id: null };
   const detail = /^\/(chat|notes)(?:\/([a-zA-Z0-9_-]+))?$/.exec(path);
   if (detail) return { view: detail[1] === 'chat' ? 'chat' : 'notes', id: detail[2] ?? null };
   const library = /^\/library(?:\/([a-zA-Z0-9_-]+))?$/.exec(path);
@@ -15,8 +16,6 @@ export function readRoute(): AppRoute {
       folder: /^[a-zA-Z0-9_-]+$/.test(folder) ? folder : undefined };
   }
   if (path === '/graph') return { view: 'graph', id: null };
-  if (path === '/review') return { view: 'review', id: null };
-  if (path === '/terms') return { view: 'terms', id: null };
   if (path === '/chief-of-staff') return { view: 'chief-of-staff', id: null };
   if (path === '/profile') return { view: 'profile', id: null };
   if (path === '/tasks' || path === '/calendar') return { view: path.slice(1) as 'tasks' | 'calendar', id: null };
@@ -24,6 +23,7 @@ export function readRoute(): AppRoute {
 }
 
 export function routePath({ view, id, page, folder }: AppRoute): string {
+  if (view === 'home') return '/';
   const detail = id === null ? `/${view}` : `/${view}/${encodeURIComponent(id)}`;
   if (view !== 'library') return detail;
   const query = new URLSearchParams();

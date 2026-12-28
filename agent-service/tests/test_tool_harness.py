@@ -6,7 +6,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import data_gateway, tool_harness
+from app import data_gateway, note_reads
+from app.tool_registry import ToolRegistry
 from app.note_reads import NoteReads
 from app.contract import AgentRequest
 from app.dialogue import DialogueRequest, Discussion, StudyNodeFacts, respond
@@ -231,23 +232,6 @@ def test_dialogue_date_only_note_search_passes_calendar_and_timestamps(monkeypat
     assert result.toolTrace["status"] == "ok"
 
 
-def test_formal_node_uses_prerequisite_evidence_without_advancing_workflow():
-    req = DialogueRequest(text="我卡在进程到底是什么",
-                          studyNode=StudyNodeFacts(name="线程", phase="explained"))
-    model = Model({"lookupPrerequisite": "进程", "evidence": "卡在进程"},
-                  {"answer": "先用进程解释资源归属，再回到线程。", "local": {}})
-    evidence = tool_harness.PrerequisiteData(
-        evidence={"query": "进程", "name": "进程", "definition": "拥有资源", "status": "confirmed",
-                  "relations": ["进程 → 线程"]}, materials=[],
-    )
-    def lookup(text):
-        assert text == "进程"
-        return evidence, {"tool": "lookup_prerequisite", "status": "ok"}
-    result = respond(req, model, prerequisite_search=lookup)
-    assert result.action == "reply" and result.expandedPrerequisite == "进程"
-    assert json.loads(model.inputs[1])["note_search"]["prerequisite"]["relations"] == ["进程 → 线程"]
-
-
 def test_node_preserves_markdown_fences_in_a_model_reply():
     class MarkdownModel:
         model = "test"
@@ -259,83 +243,31 @@ def test_node_preserves_markdown_fences_in_a_model_reply():
     assert respond(req, MarkdownModel()).answer == "```flow\n进程\n线程\n```"
 
 
-def test_node_harness_runs_one_grounded_lookup_and_returns_to_the_question(monkeypatch):
-    monkeypatch.setenv("STUDY_DATA_BASE_URL", "http://test")
-    def post(url, **kwargs):
-        assert url.endswith("/prerequisite")
-        assert kwargs["headers"]["X-Study-Data-Capability"] == "opaque"
-        return httpx.Response(200, request=httpx.Request("POST", url), json={
-            "evidence": {"query": "进程", "name": "进程", "definition": "进程的资料",
-                         "status": "confirmed", "relations": []},
-            "materials": [],
-        })
-    monkeypatch.setattr(httpx, "post", post)
-    model = Model({"answer": "首答", "new_terms": [], "lookup_prerequisite": "进程",
-                   "learning_diagnosis": {"kind": "prerequisite_gap", "evidence": "不明白进程", "stuck_at": "前置"}},
-                  {"answer": "看过前置后回到原问题。", "new_terms": []})
-    response = tool_harness.run(request("ask", question="我不明白进程"), model, "opaque")
-    assert response.expanded_prerequisite == "进程"
-    assert response.tool_trace["used"]
-    assert [(call.role, call.tokens_in, call.tokens_out) for call in response.model_calls] == [
-        ("node", 42, 6), ("node", 42, 6),
-    ]
-    assert "进程的资料" in model.inputs[1]
-
-
-def test_planning_uses_dependency_progress_and_retains_valid_first_plan_on_timeout(monkeypatch):
-    monkeypatch.setenv("STUDY_DATA_BASE_URL", "http://test")
-    plan = {"goal": "线程", "nodes": [{"name": "线程", "status": "unknown", "why": "目标",
-                                    "focus": "共享内存", "nextUse": "理解可见性"}], "edges": [], "order": ["线程"]}
-    def post(url, **kwargs):
-        assert url.endswith("/planning-dependencies")
-        return httpx.Response(200, request=httpx.Request("POST", url), json={
-            "goal": "线程", "terms": [{"name": "进程", "status": "confirmed"}],
-            "dependencies": [{"from": "进程", "to": "线程", "type": "prerequisite"}],
-        })
-    monkeypatch.setattr(httpx, "post", post)
-    model = Model(plan, plan)
-    result = tool_harness.run(request("plan"), model, "opaque")
-    assert result.status == "ok" and result.tool_trace["used"] and result.baseline_plan
-    assert '"status": "confirmed"' in model.inputs[1]
-    assert tool_harness.StudyToolHarness("plan", "opaque", "http://test").lookup(
-        "lookup_prerequisite", "进程")[1]["status"] == "denied"
-
-    def timeout(*args, **kwargs):
-        raise httpx.ReadTimeout("simulation")
-    monkeypatch.setattr(httpx, "post", timeout)
-    model = Model(plan)
-    result = tool_harness.run(request("plan"), model, "opaque")
-    assert result.status == "ok" and result.tool_trace["status"] == "timeout" and not result.tool_trace["used"]
-    assert len(model.inputs) == 1
-
-
 def test_registry_denies_unknown_and_cross_role_tools_without_spending_the_budget(monkeypatch):
     def post(url, **kwargs):
         assert kwargs["json"] == {"text": "进程"}
         return httpx.Response(200, request=httpx.Request("POST", url), json={
-            "evidence": {"query": "进程", "name": "进程", "definition": "前置资料",
-                         "status": "confirmed", "relations": []},
             "materials": [],
         })
 
     monkeypatch.setattr(httpx, "post", post)
-    harness = tool_harness.StudyToolHarness("ask", "opaque", "http://test")
+    harness = NoteReads("opaque", "http://test")
     for tool in ("missing", "lookup_planning_dependencies"):
         assert harness.lookup(tool, "进程")[1]["status"] == "denied"
-    trace = harness.lookup("lookup_prerequisite", " 进程 ")[1]
-    assert (trace["status"], trace["version"], trace["resultCount"]) == ("ok", 1, 1)
-    assert harness.lookup("lookup_prerequisite", "进程")[1]["status"] == "budget_exhausted"
+    trace = harness.lookup("search_notes", " 进程 ")[1]
+    assert (trace["status"], trace["version"], trace["resultCount"]) == ("empty", 4, 0)
+    assert harness.lookup("search_notes", "进程")[1]["status"] == "budget_exhausted"
 
 
-@pytest.mark.parametrize("invalid", [7, "   ", "字" * 101])
+@pytest.mark.parametrize("invalid", [7, "   ", "字" * 201])
 def test_invalid_tool_input_never_reaches_transport(monkeypatch, invalid):
     def unexpected(*args, **kwargs):
         pytest.fail("Invalid input reached the transport")
 
     monkeypatch.setattr(httpx, "post", unexpected)
-    harness = tool_harness.StudyToolHarness("ask", "opaque", "http://test")
-    assert harness.lookup("lookup_prerequisite", invalid)[1]["status"] == "invalid"
-    assert harness.lookup("lookup_prerequisite", "进程")[1]["status"] == "budget_exhausted"
+    harness = NoteReads("opaque", "http://test")
+    assert harness.lookup("search_notes", invalid)[1]["status"] == "invalid"
+    assert harness.lookup("search_notes", "进程")[1]["status"] == "budget_exhausted"
 
 
 def test_malformed_tool_result_is_discarded_and_releases_capacity(monkeypatch):
@@ -348,8 +280,8 @@ def test_malformed_tool_result_is_discarded_and_releases_capacity(monkeypatch):
 
     monkeypatch.setattr(httpx, "post", post)
     for _ in range(2):
-        harness = tool_harness.StudyToolHarness("ask", "opaque", "http://test")
-        data, trace = harness.lookup("lookup_prerequisite", "进程")
+        harness = NoteReads("opaque", "http://test")
+        data, trace = harness.lookup("search_notes", "进程")
         assert data is None and trace["status"] == "error"
 
 
@@ -361,15 +293,15 @@ def test_saturated_executor_skips_transport(monkeypatch):
     monkeypatch.setattr(data_gateway, "_slots", slots)
     monkeypatch.setattr(httpx, "post", unexpected)
     with slots:
-        harness = tool_harness.StudyToolHarness("ask", "opaque", "http://test")
-        assert harness.lookup("lookup_prerequisite", "进程")[1]["status"] == "busy"
+        harness = NoteReads("opaque", "http://test")
+        assert harness.lookup("search_notes", "进程")[1]["status"] == "busy"
 
 
 def test_duplicate_tool_names_fail_at_registration():
-    tool = tool_harness.REGISTRY.resolve("lookup_prerequisite", "ask")
+    tool = note_reads.REGISTRY.resolve("search_notes", "dialogue_node")
     assert tool is not None
     with pytest.raises(ValueError, match="Duplicate tool name"):
-        tool_harness.ToolRegistry(tool, tool)
+        ToolRegistry(tool, tool)
 
 
 def test_note_tool_requires_authenticated_gateway_and_reports_execution(monkeypatch):

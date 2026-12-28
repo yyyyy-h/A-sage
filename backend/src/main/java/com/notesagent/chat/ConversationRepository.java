@@ -138,29 +138,6 @@ public class ConversationRepository {
         });
     }
 
-    public record StudyHandoff(String goal, String intentJson) {
-    }
-
-    public boolean saveStudyHandoff(UUID ownerId, UUID conversationId, UUID expectedCheckpoint,
-                                    UUID id, String goal, String intentJson) {
-        return tenantJdbc.inTenant(ownerId, jdbc -> {
-            if (!matchesDialogueCheckpoint(jdbc, ownerId, conversationId, expectedCheckpoint)) return false;
-            jdbc.update("""
-                    insert into app.study_intent_handoffs (id, owner_id, conversation_id, goal, intent)
-                    values (?, ?, ?, ?, cast(? as jsonb))
-                    """, id, ownerId, conversationId, goal, intentJson);
-            return true;
-        });
-    }
-
-    public Optional<StudyHandoff> studyHandoff(UUID ownerId, UUID conversationId, UUID id) {
-        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query("""
-                select goal, intent::text from app.study_intent_handoffs
-                where id = ? and owner_id = ? and conversation_id = ?
-                """, (rs, i) -> new StudyHandoff(rs.getString(1), rs.getString(2)),
-                id, ownerId, conversationId).stream().findFirst());
-    }
-
     private boolean matchesDialogueCheckpoint(JdbcTemplate jdbc, UUID ownerId, UUID conversationId,
                                              UUID expectedCheckpoint) {
         if (jdbc.query("select id from app.conversations where id = ? and owner_id = ? for update",
@@ -184,34 +161,6 @@ public class ConversationRepository {
                 """, id, conversationId, ownerId, role, content, metaJson);
         jdbc.update("update app.conversations set updated_at = now() where id = ? and owner_id = ?",
                 conversationId, ownerId);
-    }
-
-    public record StudyState(UUID sessionId, UUID recitationId) {
-    }
-
-    public java.util.Optional<StudyState> studyState(UUID ownerId, UUID conversationId) {
-        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
-                        "select current_session_id, last_recitation_id from app.conversations "
-                                + "where id = ? and owner_id = ?",
-                        (rs, i) -> new StudyState(
-                                rs.getObject("current_session_id", UUID.class),
-                                rs.getObject("last_recitation_id", UUID.class)),
-                        conversationId, ownerId)
-                .stream().findFirst());
-    }
-
-    public void setStudyState(UUID ownerId, UUID conversationId, UUID sessionId, UUID recitationId) {
-        tenantJdbc.inTenant(ownerId, jdbc -> {
-            if (sessionId != null) {
-                jdbc.update("update app.conversations set current_session_id = ?, updated_at = now() "
-                        + "where id = ? and owner_id = ?", sessionId, conversationId, ownerId);
-            }
-            if (recitationId != null) {
-                jdbc.update("update app.conversations set last_recitation_id = ?, updated_at = now() "
-                        + "where id = ? and owner_id = ?", recitationId, conversationId, ownerId);
-            }
-            return null;
-        });
     }
 
     public List<Message> messages(UUID ownerId, UUID conversationId, int limit) {

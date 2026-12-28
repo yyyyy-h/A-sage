@@ -1,0 +1,56 @@
+.workspace-shell .sage-nav-group { display:grid; gap:3px }
+.sage-nav-group + .sage-nav-group { border-top:1px solid var(--border); margin-top:9px; padding-top:9px }
+.workspace-compact .sage-nav-group + .sage-nav-group { margin-top:0 }
+.sage-nav-group .workspace-nav-item { min-height:34px; gap:12px; padding-inline:11px; font-size:14px }
+.sage-nav-group button { position:relative }
+.sage-nav-group button[aria-current]::before { content:""; position:absolute; left:0; height:14px; width:2px; border-radius:2px; background:#748ead; animation:sage-marker .22s ease-out }
+@keyframes sage-marker { from {transform:scaleY(.2);opacity:0} }
+.workspace-compact .sage-expand .workspace-mark { margin:0 }
+.sage-expand svg,.sage-expand:hover img { display:none }
+.sage-expand:hover svg { display:block }
+.sage-home { width:min(690px, 90%); flex:none; align-self:center; margin-block:auto; padding:clamp(24px,3.5vh,60px) 0; text-align:center; color:var(--text); --ink:#728ba5; --fine:color-mix(in srgb,var(--border) 72%,transparent); animation:sage-rise .55s ease-out }
+@keyframes sage-rise { from {opacity:0;transform:translateY(7px)} }
+.home-date { color:var(--muted); font-size:13px; letter-spacing:.14em }
+.home-orbit { position:relative; width:min(100%, 83vh); margin:-10px auto -12px; display:grid; place-items:center; isolation:isolate }
+.home-orbit::before { content:""; position:absolute; inset:6% 0; z-index:-1; transform:rotate(-11deg); background:radial-gradient(ellipse closest-side, transparent 12%, #7899ed22 42%,#a19af813 65%,transparent 95%) }
+.home-orbit canvas {display:block;width:100%;height:auto;aspect-ratio:680/300;mask-image:linear-gradient(transparent,#000 10% 90%,transparent)}
+.home-orbit .workspace-mark { position:absolute; width:15%; height:auto; pointer-events:none; filter:drop-shadow(0 2px 12px var(--surface)) }
+.sage-home h1,.home-quote { font-family:"Songti SC","Noto Serif SC","SimSun",serif }
+.sage-home h1 { font-size:clamp(28px,3vw,40px); font-weight:500; letter-spacing:.045em; margin:0; overflow-wrap:anywhere; line-height:1.45 }
+.sage-home p { margin:12px 0 32px; font-size:15px; color:var(--muted); letter-spacing:.05em }
+.sage-home button { display:flex; align-items:center; gap:8px; border:none; background:transparent; padding:0; font-size:13px; color:var(--muted) }
+.sage-home button:hover:not(:disabled) { color:var(--text);background:transparent }
+.home-input { border:1px solid var(--border); border-radius:23px; padding:18px 15px 13px 21px; background:var(--surface); box-shadow:0 10px 32px #273d5e0d,0 2px 5px #273d5e06;transition:box-shadow .25s,border-color .25s }
+.home-input:focus-within { border-color:#8ea6bf; box-shadow:0 12px 36px #34516d17 }
+.home-input textarea,.home-input textarea:focus { width:100%; min-height:58px; margin:0; background:transparent; border:none; padding:0; resize:none; font:inherit; font-size:16px; line-height:1.65; color:inherit; box-shadow:none; outline:none }
+.home-input>div { display:flex; align-items:center; justify-content:space-between }
+.home-input svg { color:var(--ink) }
+.sage-home .home-send { width:35px;height:35px; border-radius:50%; background:#425f80;justify-content:center }
+.sage-home .home-send:hover:not(:disabled) {background:#334c71}
+.home-send svg {color:white}
+.home-brief { display:grid; grid-template-columns:1fr 1fr; margin:42px 4px 0; text-align:left; gap:5% }
+.home-brief section { min-width:0 }
+.home-brief section+section { border-left:1px solid var(--fine); padding-left:10% }
+.home-brief button { width:100%; font-weight:600; font-size:15px; color:var(--text); margin-bottom:17px }
+.home-brief button svg:first-child {color:#548c86}
+.home-brief section+section button svg:first-child {color:#be894e}
+.home-brief button svg:last-child {margin-left:auto;color:var(--muted);opacity:.7}
+.home-brief section>div {display:flex; align-items:center; gap:9px; margin-top:11px; font-size:14px}
+.home-brief span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.home-brief time,.sage-home small {color:var(--muted);font-size:13px}
+.home-brief time {flex:none; min-width:45px; font-variant-numeric:tabular-nums}
+.home-brief time.due {color:#b4714a}
+.home-echo {margin:36px 4px 0; padding-top:21px;border-top:1px solid var(--fine)}
+.home-echo button {margin:auto; font-size:12px}
+.home-echo span {opacity:.75}
+.home-echo .home-quote {font-size:16px;line-height:1.8;margin-top:14px;overflow-wrap:anywhere}
+@media(max-width:720px) {
+  .workspace-shell .workspace-compact .sage-nav-group {display:contents}
+  .workspace-compact .sage-expand svg {display:block}
+  .workspace-compact .workspace-compact-appearance,.workspace-compact [data-page="profile"],.workspace-compact [data-page="library"] {display:none}
+  .home-orbit {width:110%; margin:5px -5% 0}
+  .home-orbit .workspace-mark {width:18%;height:auto}
+  .home-brief {grid-template-columns:1fr;gap:25px;margin-top:30px}
+  .home-brief section+section {padding:0;border:0}
+}
+@media(prefers-reduced-motion:reduce) { .sage-home,.sage-nav-group button[aria-current]::before {animation:none} }

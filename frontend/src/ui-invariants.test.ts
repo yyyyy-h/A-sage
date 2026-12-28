@@ -76,11 +76,10 @@ describe('导航不变量', () => {
     expect(rule('.conv-delete')).toContain('background: transparent');
   });
 
-  it('rail 常驻 64px，且知识库入口只在 rail 里（对话侧栏不再重复）', () => {
-    expect(rule('.rail')).toContain('width: 64px');
+  it('展开与折叠布局共用导航定义，资料库不在对话列表重复', () => {
     const app = readFileSync(join(process.cwd(), 'src', 'App.tsx'), 'utf8');
-    // 对话侧栏只在 chat 视图渲染
-    expect(app).toMatch(/view === 'chat' && \(\s*<ConversationSidebar/);
+    expect(app).toContain('<ConversationSidebar');
+    expect(app).toContain('<WorkspaceLinks');
     // 侧栏里不应再出现知识库分区
     const sidebar = readFileSync(
       join(process.cwd(), 'src', 'views', 'ConversationSidebar.tsx'), 'utf8');

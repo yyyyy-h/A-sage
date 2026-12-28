@@ -19,6 +19,8 @@ final class ContextBuilder {
     enum Task {
         OVERVIEW(80, 16, ""),
         CHAT(16, 6, ""),
+        KNOWLEDGE(0, 0, ""), COMPACT(4, 4, ""), FOLLOW_UP(4, 2, ""),
+        REFLECT(20, 10, ""), PORTRAIT(32, 3, ""),
         PLAN(24, 10, "日程|作息|起床|睡觉|睡眠|午休|通勤|缓冲|截止|会议|空闲|时段|专注|精力|上午|下午|晚上"),
         REVIEW(12, 16, "复盘|进展|推迟|延期|完成|疲惫|精力|情绪|压力|状态|决策");
 
@@ -31,48 +33,21 @@ final class ContextBuilder {
             this.signals = terms.isEmpty() ? null : java.util.regex.Pattern.compile(terms);
         }
 
-        static Task detect(String query) {
-            if (query.isBlank() || query.matches("(?s).*(我的画像|了解我|对我的了解|记得我|我的偏好|我的习惯|关于我的记忆).*")) return OVERVIEW;
-            if (query.matches("(?s).*(复盘|回顾).*")) return REVIEW;
-            if (query.matches("(?s).*(日程|安排一下|安排今天|安排明天|今天的安排|明天的安排|怎么安排|规划今天|规划明天|明天的计划|今天的计划|制定计划|生成草案|排个计划|时间表).*")) return PLAN;
-            if (query.matches("(?s).*(近况|最近怎么样|最近的状态|最近的进展).*")) return REVIEW;
-            return CHAT;
-        }
-
         int bonus(UserMemory.Entry entry) {
             return signals != null && "confirmed".equals(entry.state())
                     && signals.matcher(entry.content()).find() ? 3 : 0;
         }
     }
 
-    record Study(List<UserMemory.Entry> ranked, List<UserMemory.Entry> stable, List<UserMemory.Entry> recent,
-                 boolean hasConfirmedRecent) {
-        void forTeaching(Map<String,Object> body) {
-            body.put("userMemory", stable.stream().map(UserMemory::graphEntry).toList());
-            body.put("recentStatus", recent.stream().map(UserMemory::graphEntry).toList());
-            if (ranked.size() > stable.size() + recent.size())
-                body.put("profilePool", ranked.stream().map(UserMemory::graphEntry).toList());
-        }
-
-        void forLearningPlan(Map<String,Object> facts) {
-            if (!stable.isEmpty()) facts.put("user_memory", stable.stream().map(UserMemory::agentContext).toList());
-            if (!recent.isEmpty()) facts.put("recent_status", recent.stream().map(UserMemory::agentContext).toList());
-        }
-    }
-
-    static Study study(List<UserMemory.Entry> ranked) {
-        var unique = distinct(ranked);
-        var stable = unique.stream().filter(e -> !"recent".equals(e.kind())).limit(40).toList();
-        var recent = unique.stream().filter(e -> "recent".equals(e.kind())).toList();
-        return new Study(unique, stable, recent.stream().limit(8).toList(),
-                recent.stream().anyMatch(e -> "confirmed".equals(e.state())));
-    }
-
     record Snapshot(List<UserMemory.Entry> stable, List<UserMemory.Entry> recent, boolean hasConfirmedRecent,
-                    java.util.Set<java.util.UUID> pending) {
+                    java.util.Set<java.util.UUID> pending, Map<java.util.UUID, String> comparisons) {
         private Map<String,Object> describe(UserMemory.Entry row, boolean graph) {
             var item = graph ? UserMemory.graphEntry(row) : UserMemory.agentContext(row);
             if (pending.contains(row.id())) item.put("needsCheck", true);
+            var gap = ProfileUnderstanding.topicGap(row, stable, pending);
+            if (!graph && row.profileTopic() != null) item.put("profileTopic", row.profileTopic());
+            if (gap != null) item.put("possibleGap", gap);
+            if (comparisons.containsKey(row.id())) item.put("comparison", comparisons.get(row.id()));
             return item;
         }
 
@@ -90,16 +65,19 @@ final class ContextBuilder {
         }
 
         void forChief(Map<String, Object> input) {
-            input.put("confirmedProfile", stable.stream().map(row -> describe(row, false)).toList());
-            input.put("recentStatus", status());
+            var profile = stable.stream().map(row -> describe(row, false)).toList();
+            var statuses = status();
+            for (int i = 0; i < profile.size(); i++) profile.get(i).put("observationId", "profile-" + (i + 1));
+            for (int i = 0; i < statuses.size(); i++) statuses.get(i).put("observationId", "status-" + (i + 1));
+            input.put("confirmedProfile", profile);
+            input.put("recentStatus", statuses);
         }
     }
 
     static boolean eligible(Audience audience, LocalDate today, UserMemory.Entry entry) {
         if (!"confirmed".equals(entry.state())
                 && (audience == Audience.CHIEF || !"candidate".equals(entry.state()))) return false;
-        return !"recent".equals(entry.kind()) || (!entry.superseded() && !entry.observedOn().isAfter(today)
-                && !today.isAfter(entry.expiresOn() == null ? entry.observedOn().plusDays(14) : entry.expiresOn()));
+        return MemoryLifetime.active(entry, today);
     }
 
     // Keep each source independently revocable. Collapse equivalent observations only after filtering.
@@ -146,31 +124,66 @@ final class ContextBuilder {
 
     static Snapshot build(Audience audience, LocalDate today, List<UserMemory.Entry> ranked,
                           Map<java.util.UUID, java.util.UUID> changes, Task task) {
-        var pending = pendingIds(ranked.stream().filter(row -> eligible(audience, today, row)).toList(), changes);
+        return build(audience, today, ranked, changes, task, "");
+    }
+
+    static Snapshot build(Audience audience, LocalDate today, List<UserMemory.Entry> ranked,
+                          Map<java.util.UUID, java.util.UUID> changes, Task task, String query) {
+        var visible = ranked.stream().filter(row -> eligible(audience, today, row)).toList();
+        var pending = pendingIds(visible, changes);
         var stable = new ArrayList<UserMemory.Entry>();
         var recent = new ArrayList<UserMemory.Entry>();
-        boolean hasConfirmedRecent = false;
-        // Prefer explicit observations within each relevance band, then preserve semantic order.
-        record Candidate(UserMemory.Entry entry, int priority) {}
-        var candidates = new ArrayList<Candidate>();
-        for (int i = 0; i < ranked.size(); i++) {
-            var entry = ranked.get(i);
-            boolean confirmed = "confirmed".equals(entry.state());
-            if (!eligible(audience, today, entry)) continue;
-            boolean transientState = "recent".equals(entry.kind());
-            if (transientState && confirmed) hasConfirmedRecent = true;
-            int priority = i + (confirmed ? 0 : 4) - task.bonus(entry);
-            if (transientState && entry.observedOn().isBefore(today.minusDays(6))) priority += 8;
-            candidates.add(new Candidate(entry, priority));
+        boolean hasConfirmedRecent = visible.stream().anyMatch(row ->
+                "recent".equals(row.kind()) && "confirmed".equals(row.state()));
+        var ordered = MemoryLifetime.order(distinct(visible), today, task);
+        if (!query.isBlank() && switch (task) {
+            case REFLECT, REVIEW, PORTRAIT, COMPACT, CHAT -> true;
+            default -> false;
+        }) ordered = MemoryContrast.reserve(query, ordered);
+        var comparisons = new java.util.HashMap<java.util.UUID, String>();
+        if (audience == Audience.DIALOGUE && !changes.isEmpty()) {
+            var byId = new java.util.HashMap<java.util.UUID, UserMemory.Entry>();
+            var partners = new java.util.HashMap<java.util.UUID, java.util.UUID>();
+            for (var row : ordered) {
+                byId.put(row.id(), row);
+                var prior = changes.get(row.id());
+                if (prior != null) {
+                    partners.put(row.id(), prior);
+                    partners.putIfAbsent(prior, row.id());
+                }
+            }
+            var paired = new java.util.LinkedHashSet<UserMemory.Entry>();
+            for (var row : ordered) {
+                if (!paired.add(row)) continue;
+                var other = byId.get(partners.get(row.id()));
+                if (other != null) paired.add(other);
+            }
+            ordered = List.copyOf(paired);
         }
-        candidates.sort(Comparator.comparingInt(Candidate::priority));
-        for (var entry : distinct(candidates.stream().map(Candidate::entry).toList())) {
+        if ((task == Task.COMPACT || task == Task.CHAT) && !query.isBlank()) {
+            ordered.stream().filter(row -> "confirmed".equals(row.state()) && "recent".equals(row.kind()))
+                    .sorted(Comparator.comparing(UserMemory.Entry::observedOn).reversed())
+                    .limit(2).forEach(recent::add);
+        }
+        for (var entry : ordered) {
+            if (recent.contains(entry)) continue;
             boolean status = "recent".equals(entry.kind());
             var target = status ? recent : stable;
             if (target.size() >= (status ? Math.min(audience.recent, task.recent) : Math.min(audience.stable, task.stable))) continue;
             target.add(entry);
         }
         recent.sort(Comparator.comparing(UserMemory.Entry::observedOn).reversed());
-        return new Snapshot(List.copyOf(stable), List.copyOf(recent), hasConfirmedRecent, java.util.Set.copyOf(pending));
+        if (audience == Audience.DIALOGUE && !changes.isEmpty()) {
+            var ids = stable.stream().map(UserMemory.Entry::id).toList();
+            for (var id : ids) {
+                var prior = changes.get(id);
+                if (prior == null || !ids.contains(prior)) continue;
+                String group = "revision-" + (ids.indexOf(prior) + 1);
+                comparisons.put(id, group);
+                comparisons.put(prior, group);
+            }
+        }
+        return new Snapshot(List.copyOf(stable), List.copyOf(recent), hasConfirmedRecent,
+                java.util.Set.copyOf(pending), Map.copyOf(comparisons));
     }
 }

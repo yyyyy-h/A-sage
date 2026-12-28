@@ -126,16 +126,27 @@ public class ChiefOfStaff {
                 """ + NOTE_ACCESS + " order by n.updated_at desc, n.id limit 12", owner));
     }
 
+    MemoryPolicy.Selection chatSelection(String question, String previous, boolean plan, boolean review) {
+        if (plan || review) return new MemoryPolicy.Selection(
+                plan ? ContextBuilder.Task.PLAN : ContextBuilder.Task.REVIEW, question, null);
+        return memory.select(question, previous);
+    }
+
     Map<String, Object> context(UUID owner, LocalDate today, List<Map<String, Object>> notes) {
         return context(owner, today, notes, "");
     }
 
     Map<String, Object> context(UUID owner, LocalDate today, List<Map<String, Object>> notes, String question) {
-        return context(owner, today, notes, question, ContextBuilder.Task.detect(question));
+        return context(owner, today, notes, memory.select(question, ""));
     }
 
     Map<String, Object> context(UUID owner, LocalDate today, List<Map<String, Object>> notes,
                                 String question, ContextBuilder.Task task) {
+        return context(owner, today, notes, new MemoryPolicy.Selection(task, question, null));
+    }
+
+    Map<String, Object> context(UUID owner, LocalDate today, List<Map<String, Object>> notes,
+                                MemoryPolicy.Selection selection) {
         var context = db.readInTenant(owner, sql -> Map.of(
                 "tasks", sql.queryForList("""
                         select id, title, left(description,500) description, status, due_on, estimated_minutes from app.workspace_tasks where owner_id = ?
@@ -148,7 +159,7 @@ public class ChiefOfStaff {
         var input = new HashMap<String, Object>(context);
         input.put("today", today);
         input.put("notes", notes);
-        memory.snapshot(owner, today, ContextBuilder.Audience.CHIEF, question, task)
+        memory.selected(owner, today, ContextBuilder.Audience.CHIEF, selection)
                 .forChief(input);
         return input;
     }

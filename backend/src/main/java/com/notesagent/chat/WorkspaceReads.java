@@ -26,7 +26,11 @@ public class WorkspaceReads {
 
     final class Lease implements AutoCloseable {
         java.util.Set<String> seen = new java.util.LinkedHashSet<>();
-        void seed(Map<String,Object> input) { seen = EvidenceRefs.annotate(input); }
+        private volatile boolean onDemand;
+        void seed(Map<String,Object> input) {
+            onDemand = MemoryPolicy.Scope.ON_DEMAND.name().equals(input.get("memoryScope"));
+            seen = EvidenceRefs.annotate(input);
+        }
 
         final UUID key = UUID.randomUUID();
         final UUID owner;
@@ -98,7 +102,13 @@ public class WorkspaceReads {
         if (text.length() < 2 || text.length() > 100 || query.source() == null)
             throw new ApiException(400, "INVALID_QUERY", "请输入 2 至 100 个字符的关键词");
         var rows = lease.tools.read(ToolHarness.Tool.CONTEXT, () -> switch (query.source()) {
-            case "memory" -> memory.searchConfirmed(owner, java.time.LocalDate.now(lease.zone), text);
+            case "overview" -> {
+                if (!lease.onDemand || !List.of("profile", "recent").contains(text))
+                    throw new ApiException(400, "INVALID_QUERY", "本轮未开放该概览");
+                yield memory.searchConfirmed(owner, java.time.LocalDate.now(lease.zone), text, query.source());
+            }
+            case "memory", "long_term", "recent", "contrast" ->
+                    memory.searchConfirmed(owner, java.time.LocalDate.now(lease.zone), text, query.source());
             case "notes", "history" -> excerpts(lease, query.source(), text);
             default -> throw new ApiException(400, "INVALID_SOURCE", "不支持的检索来源");
         });

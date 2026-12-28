@@ -4,7 +4,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.api.ApiException;
-import com.notesagent.goal.GoalService;
 import com.notesagent.notes.NoteDraftService;
 import com.notesagent.tenant.TenantAwareJdbc;
 import com.notesagent.tenant.TenantContext;
@@ -22,41 +21,36 @@ public class DialogueTurns {
     private static final String TASK_COLUMNS = """
             id, content, task_started_at > clock_timestamp() - interval '15 minutes' as running,
             (extract(epoch from (clock_timestamp() - task_started_at)) * 1000)::bigint as elapsed_ms,
-            task_stage, task_stages, task_note::text, task_plan::text, task_result::text, task_error,
+            task_stage, task_stages, task_note::text, task_result::text, task_error,
             task_attempt is not null as submitted, task_node_model::text
             """;
     private static final RowMapper<Turn> READ_TURN = (row, index) -> new Turn(
             row.getObject("id", UUID.class), row.getString("content"), row.getBoolean("running"),
             row.getLong("elapsed_ms"), row.getString("task_stage"),
             List.of((String[]) row.getArray("task_stages").getArray()),
-            row.getString("task_note"), row.getString("task_plan"), row.getString("task_result"), row.getString("task_error"),
+            row.getString("task_note"), row.getString("task_result"), row.getString("task_error"),
             row.getBoolean("submitted"), row.getString("task_node_model"));
     private record Turn(UUID id, String text, boolean running, long elapsedMs, String stage, List<String> stages,
-                        String note, String plan, String result, String error, boolean submitted, String nodeModel) {}
+                        String note, String result, String error, boolean submitted, String nodeModel) {}
 
     private final TenantAwareJdbc jdbc;
     private final DialogueService dialogue;
     private final NoteDraftService notes;
     private final ObjectMapper mapper;
-    private final GoalService goals;
-    private final ConversationRepository conversations;
 
-    public DialogueTurns(TenantAwareJdbc jdbc, DialogueService dialogue, NoteDraftService notes, ObjectMapper mapper,
-                         GoalService goals, ConversationRepository conversations) {
+    public DialogueTurns(TenantAwareJdbc jdbc, DialogueService dialogue, NoteDraftService notes, ObjectMapper mapper) {
         this.jdbc = jdbc;
         this.dialogue = dialogue;
         this.notes = notes;
         this.mapper = mapper;
-        this.goals = goals;
-        this.conversations = conversations;
     }
 
-    public SseEmitter stream(UUID conversation, UUID message, UUID session, String timeZone) {
-        return stream(conversation, message, session, timeZone, null, false);
+    public SseEmitter stream(UUID conversation, UUID message, String timeZone) {
+        return stream(conversation, message, timeZone, null);
     }
 
-    public SseEmitter stream(UUID conversation, UUID message, UUID session, String timeZone,
-                             DialogueService.NodeModel requestedModel, boolean planning) {
+    public SseEmitter stream(UUID conversation, UUID message, String timeZone,
+                             DialogueService.NodeModel requestedModel) {
         UUID owner = TenantContext.require();
         JsonNode suppliedModel = mapper.valueToTree(requestedModel);
         UUID attempt = UUID.randomUUID();
@@ -68,13 +62,12 @@ public class DialogueTurns {
                     """, READ_TURN, message, conversation, owner).stream().findFirst()
                     .orElseThrow(() -> new ApiException(404, "MESSAGE_NOT_FOUND", "原消息不存在"));
             if (stored.result() == null && (!stored.running() || stored.error() != null)) {
-                String plan = planning && !stored.submitted() ? manualPlan(stored.text()).toString() : stored.plan();
                 sql.update("""
                         update app.conversation_messages set task_attempt = ?, task_started_at = clock_timestamp(),
-                            task_stage = ?, task_plan = cast(? as jsonb), task_stages = '{}', task_error = null,
+                            task_stage = ?, task_stages = '{}', task_error = null,
                             task_node_model = case when task_attempt is null then cast(? as jsonb) else task_node_model end
                         where id = ? and owner_id = ?
-                        """, attempt, plan != null ? "plan" : stored.note() == null ? "thinking" : "note", plan,
+                        """, attempt, stored.note() == null ? "thinking" : "note",
                         suppliedModel.isNull() ? null : suppliedModel.toString(), message, owner);
             }
             return stored;
@@ -93,21 +86,19 @@ public class DialogueTurns {
             } else {
                 JsonNode nodeModel = turn.submitted()
                         ? (turn.nodeModel() == null ? null : decode(turn.nodeModel())) : suppliedModel;
-                JsonNode plan = planning && !turn.submitted() ? manualPlan(turn.text())
-                        : turn.plan() == null ? null : decode(turn.plan());
-                run(owner, conversation, turn, session, timeZone, attempt, emitter, nodeModel, plan);
+                run(owner, conversation, turn, timeZone, attempt, emitter, nodeModel);
             }
         });
     }
 
-    private void run(UUID owner, UUID conversation, Turn turn, UUID session, String timeZone,
-                     UUID attempt, TurnHarness emitter, JsonNode nodeModel, JsonNode plan) {
+    private void run(UUID owner, UUID conversation, Turn turn, String timeZone,
+                     UUID attempt, TurnHarness emitter, JsonNode nodeModel) {
         Map<String, Object> result;
         try {
             emitter.send("ready", Map.of());
             JsonNode note = turn.note() == null ? null : decode(turn.note());
             boolean recoverNote = note != null && turn.error() != null && !note.has("notebookName");
-            result = (note == null || recoverNote) && plan == null ? dialogue.respondToMessage(owner, conversation, session, turn.id(), turn.text(),
+            result = (note == null || recoverNote) ? dialogue.respondToMessage(owner, conversation, turn.id(), turn.text(),
                     timeZone, stage -> {
                         jdbc.inTenant(owner, sql -> sql.update("""
                                 update app.conversation_messages set task_stages = array_append(task_stages, ?)
@@ -120,26 +111,6 @@ public class DialogueTurns {
             }
             if (recoverNote && !"note".equals(result.get("action"))) {
                 throw ApiException.conflict("NOTE_TARGET_UNRESOLVED", "无法恢复原笔记任务，请重新说明要整理的讲解和目标笔记本。");
-            }
-            if (plan == null && "study".equals(result.get("action"))) {
-                plan = mapper.valueToTree(result);
-                String intent = mapper.writeValueAsString(plan);
-                int updated = jdbc.inTenant(owner, sql -> sql.update("""
-                        update app.conversation_messages set task_stage = 'plan', task_plan = cast(? as jsonb)
-                        where id = ? and owner_id = ? and task_attempt = ?
-                        """, intent, turn.id(), owner, attempt));
-                if (updated == 0) return;
-            }
-            if (plan != null) {
-                try {
-                    var zone = timeZone == null ? java.time.ZoneOffset.UTC : java.time.ZoneId.of(timeZone);
-                    dialogue.enqueueProfileAnalysis(owner, turn.id(), java.time.LocalDate.now(zone));
-                } catch (java.time.DateTimeException ignored) {
-                    // A malformed client time zone should not prevent the requested plan.
-                }
-                emitter.send("stage", "plan");
-                completePlan(owner, conversation, turn.id(), attempt, plan, emitter);
-                return;
             }
             if ((note == null || recoverNote) && "note".equals(result.get("action"))) {
                 var routed = note == null ? mapper.<com.fasterxml.jackson.databind.node.ObjectNode>valueToTree(result)
@@ -177,41 +148,6 @@ public class DialogueTurns {
             return;
         }
         emitter.send("done", withDraft(owner, mapper.valueToTree(result)));
-    }
-
-    private JsonNode manualPlan(String goal) {
-        return mapper.createObjectNode().put("goal", goal.strip());
-    }
-
-    private void completePlan(UUID owner, UUID conversation, UUID source, UUID attempt, JsonNode intent,
-                              TurnHarness emitter) throws JsonProcessingException {
-        String goal = intent.path("goal").asText();
-        UUID handoff = intent.hasNonNull("studyHandoffId") ? UUID.fromString(intent.get("studyHandoffId").asText()) : null;
-        var result = GoalService.proposalPayload(goal, handoff, goals.proposeForOwner(owner, goal, conversation, handoff));
-        var usage = mapper.createArrayNode();
-        if (intent.path("usage").isArray()) intent.path("usage").forEach(usage::add);
-        if (result.get("usage") instanceof JsonNode planningUsage) planningUsage.forEach(usage::add);
-        result.put("usage", usage);
-        result.put("state", "pending");
-        result.put("restorable", true);
-        result.put("sourceMessageId", source.toString());
-        UUID planMessage = UUID.randomUUID();
-        String metadata = mapper.writeValueAsString(result);
-        String marker = mapper.writeValueAsString(Map.of("action", "plan", "messageId", planMessage));
-        boolean committed = jdbc.inTenant(owner, sql -> {
-            int updated = sql.update("""
-                    update app.conversation_messages set task_result = cast(? as jsonb), task_stage = null
-                    where id = ? and owner_id = ? and task_attempt = ?
-                    """, marker, source, owner, attempt);
-            if (updated != 1) return false;
-            conversations.appendMessage(owner, conversation, planMessage, "plan", "路径：" + goal, metadata);
-            return true;
-        });
-        if (committed) {
-            result.put("action", "plan");
-            result.put("messageId", planMessage.toString());
-            emitter.send("done", result);
-        }
     }
 
     public Map<UUID, Object> tasks(UUID conversation, int messageLimit) {

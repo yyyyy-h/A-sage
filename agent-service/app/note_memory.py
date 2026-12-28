@@ -85,4 +85,4 @@ def extract(req: NoteMemoryRequest, provider: LlmProvider) -> NoteMemoryResult:
             raise ValueError("Duplicate note memory topic")
         return result
 
-    return Harness(provider).invoke(PROFILE_ANALYSIS_ROLE, "note-memory-v4", context, parse)
+    return Harness(provider).invoke(PROFILE_ANALYSIS_ROLE, "note-memory-v5", context, parse)

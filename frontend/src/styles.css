@@ -143,15 +143,10 @@ button {
   background: var(--surface);
   color: var(--text);
   cursor: pointer;
-  transition: transform 0.05s ease, background 0.15s ease;
 }
 
 button:hover:not(:disabled) {
   background: var(--surface-2);
-}
-
-button:active:not(:disabled) {
-  transform: translateY(1px);
 }
 
 button:disabled {
@@ -279,23 +274,7 @@ button.ghost {
   color: var(--danger);
 }
 
-/* ---------- 学习会话 ---------- */
-
-.session-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 16px;
-  margin-bottom: 18px;
-}
-
-.session-title {
-  font-size: 22px;
-  margin: 4px 0 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
+/* ---------- 对话 ---------- */
 
 .chat {
   display: flex;
@@ -1347,23 +1326,6 @@ button.ghost {
   margin-top: 4px;
 }
 
-.quick-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 0 0 8px;
-}
-
-.quick-actions:empty {
-  display: none;
-}
-
-.quick-actions .chip {
-  background: var(--surface);
-}
-
-/* ---------- 多会话外壳 ---------- */
-
 .shell {
   display: flex;
   height: 100dvh;
@@ -1733,108 +1695,6 @@ button.ghost {
 }
 
 /* ---------- 路径图 ---------- */
-
-.plan-graph {
-  margin: 12px 0;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--surface-2);
-}
-
-.plan-graph-canvas {
-  display: grid;
-  position: relative;
-  gap: 32px;
-  padding: 23px 27px;
-}
-
-.plan-graph-lines {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-  pointer-events: none;
-  color: var(--accent);
-}
-
-.plan-graph-lines path {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.4;
-  stroke-linejoin: round;
-}
-
-.plan-graph-lines .plan-graph-secondary {
-  stroke-dasharray: 4 3;
-  opacity: .65;
-}
-
-.plan-graph-layer {
-  display: flex;
-  position: relative;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 26px 12px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.plan-graph-node {
-  display: grid;
-  justify-items: center;
-  align-content: center;
-  gap: 3px;
-  flex: 1 1 125px;
-  max-width: 170px;
-  min-width: min(106px, 100%);
-  padding: 9px 10px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--text);
-  text-align: center;
-  line-height: 1.35;
-}
-
-.plan-graph-layer:first-of-type > .plan-graph-node:not(.is-goal) {
-  background: color-mix(in srgb, var(--accent-weak) 50%, var(--surface));
-}
-
-.plan-graph-node.is-goal {
-  background: var(--accent-weak);
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
-}
-
-.plan-graph-index,
-.plan-graph-node small {
-  color: var(--accent);
-  font-size: 11px;
-}
-
-.plan-graph-key {
-  display: flex;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  margin: 0 12px 10px;
-}
-
-.plan-graph-explanations {
-  margin: 0 13px 10px;
-  border-top: 1px solid var(--border);
-  padding-top: 6px;
-}
-
-.plan-graph-explanations ul {
-  margin: 6px 0;
-  padding-inline-start: 18px;
-}
-
-.plan-graph-explanations p {
-  margin: 0 0 6px;
-}
 
 .suggest-row {
   display: flex;
@@ -3319,12 +3179,6 @@ button.ghost {
   flex-wrap: wrap;
 }
 
-.quick-actions .stage-action {
-  border-color: var(--accent);
-  background: var(--accent-weak);
-  color: var(--accent);
-}
-
 .login-page .card {
   box-shadow: var(--paper-shadow);
 }
@@ -3457,63 +3311,6 @@ button.ghost {
   }
 }
 
-.learning-preferences-dialog {
-  width: min(440px, calc(100% - 28px));
-  max-height: calc(100dvh - 32px);
-  padding: 20px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  color: var(--text);
-  background: var(--surface);
-}
-
-.learning-preferences-dialog::backdrop {
-  background: rgb(20 35 29 / 35%);
-}
-
-.learning-preferences-dialog h2 {
-  margin: 0;
-  font-size: 1.15rem;
-}
-
-.learning-preferences-dialog p {
-  color: var(--muted);
-}
-
-.learning-preferences-dialog label {
-  display: grid;
-  gap: 4px;
-  margin-block: 12px;
-}
-
-.learning-preferences-dialog textarea {
-  width: 100%;
-  resize: vertical;
-}
-
-.learning-preferences-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.learning-preference-suggestion {
-  padding: 8px 0;
-  border-top: 1px solid var(--border);
-}
-
-.learning-preference-suggestion summary {
-  color: var(--accent);
-  cursor: pointer;
-}
-
-.learning-preference-suggestion blockquote {
-  margin-inline: 12px 0;
-  padding-inline-start: 8px;
-  border-inline-start: 2px solid var(--border);
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
 .document-library {
   max-width: 1180px;
   width: 100%;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Trash2 } from 'lucide-react';
 import { api, watchSession, notifySessionChange, ApiRequestError, type Conversation } from './api/client';
 import {
   createConversation,
@@ -7,20 +7,18 @@ import {
   getCurrentUser,
   listConversations,
 } from './api/client';
+import HomeView from './views/HomeView';
 import ChatView from './views/ChatView';
-import LearningPreferencesDialog from './components/LearningPreferencesDialog';
 import ProfileView from './views/ProfileView';
 import ScheduleView from './views/ScheduleView';
 import ChiefOfStaffView from './views/ChiefOfStaffView';
 import AccountCenter from './components/AccountCenter';
 import AppRail, { WorkspaceLinks, type RailView } from './components/AppRail';
 import ConversationSidebar, { ConversationSidebarToggle } from './views/ConversationSidebar';
-import DashboardView from './views/DashboardView';
 import LoginView from './views/LoginView';
 import GraphView from './views/GraphView';
 import NotesView from './views/NotesView';
 import LibraryView from './views/LibraryView';
-import ReviewView from './views/ReviewView';
 import { readRoute, routePath, type AppRoute } from './routes';
 
 const ACTIVE_CONVERSATION_KEY = 'notes-agent.activeConversation';
@@ -28,12 +26,11 @@ const SIDEBAR_KEY = 'notes-agent.conversationSidebarCollapsed';
 const MOBILE_LAYOUT = '(max-width: 720px)';
 
 /**
- * 应用外壳：左侧对话列表 + 右侧聊天。术语库是它的管理视图。
+ * 应用外壳：各工作区共用侧栏和对话记录。
  *
  * 会话存在服务端，换设备/刷新都能读回来（V8）。
  */
 export default function App({ initialSession }: { initialSession?: boolean } = {}) {
-  const [showPreferences, setShowPreferences] = useState(false);
   const [showAccount, setShowAccount] = useState(false);
   const [loggedIn, setLoggedIn] = useState(initialSession);
   useEffect(() => {
@@ -68,6 +65,10 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [conversationsReady, setConversationsReady] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [opening, setOpening] = useState<{id: string; text: string} | null>(null);
+  useEffect(() => {
+    if (opening && currentId !== opening.id) setOpening(null);
+  }, [opening, currentId]);
   const submittedTurns = useRef(new Set<string>());
   const [showConversations, setShowConversations] = useState(false);
   const [mobileLayout, setMobileLayout] = useState(() => window.matchMedia?.(MOBILE_LAYOUT).matches ?? false);
@@ -103,7 +104,6 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
     function restoreRoute() {
       setRoute(readRoute());
       setShowConversations(false);
-      setShowPreferences(false);
     }
     window.addEventListener('popstate', restoreRoute);
     return () => window.removeEventListener('popstate', restoreRoute);
@@ -180,10 +180,18 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
     }
   }, [loggedIn, currentId]);
 
-  async function studyExcerpt(noteId: string, excerpt: string) {
+  async function discussExcerpt(noteId: string, excerpt: string) {
     const created = await createConversation(undefined, { noteId, excerpt });
     const current = readRoute();
     if (current.view === 'notes' && current.id === noteId) navigate({ view: 'chat', id: created.id });
+    void reload().catch(() => undefined);
+  }
+
+  async function beginAtHome(text: string) {
+    const created = await createConversation();
+    if (readRoute().view !== 'home') return;
+    setOpening({ id: created.id, text });
+    navigate({ view: 'chat', id: created.id });
     void reload().catch(() => undefined);
   }
 
@@ -226,10 +234,10 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
     sessionStorage.removeItem(ACTIVE_CONVERSATION_KEY);
     setConversations([]);
     setConversationsReady(false);
-    setShowPreferences(false);
     setShowAccount(false);
     setUsername('');
     setDeleteTarget(null);
+    setOpening(null);
     submittedTurns.current.clear();
     setLoggedIn(false);
   }
@@ -255,18 +263,15 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
 
   return (
     <div className="shell workspace-shell flex h-dvh overflow-hidden">
-      {showPreferences && <LearningPreferencesDialog onClose={() => setShowPreferences(false)} />}
       {showAccount && <AccountCenter username={username} onClose={() => setShowAccount(false)}
         onProfile={() => { setShowAccount(false); selectView('profile'); }} />}
-      {(view !== 'chat' || !sidebarVisible) && <AppRail view={view} onChange={selectView} onAccount={() => setShowAccount(true)} />}
-      {view === 'chat' && mobileLayout && showConversations && (
+      {!sidebarVisible && <AppRail onExpand={toggleSidebar} view={view} onChange={selectView} onAccount={() => setShowAccount(true)} />}
+      {mobileLayout && showConversations && (
         <button type="button" className="workspace-sidebar-scrim" aria-label="关闭侧边栏"
           onClick={() => setShowConversations(false)} />
       )}
 
-      {/* 侧栏是"上下文相关"的：聊天时是对话列表，其它视图不占位 */}
-      {view === 'chat' && (
-        <ConversationSidebar
+      <ConversationSidebar
           conversations={conversations}
           currentId={currentId}
           visible={sidebarVisible}
@@ -287,23 +292,18 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
           onDelete={(id) => { setDeleteError(''); setDeleteTarget(id); }}
           busy={busy}
         />
-      )}
 
       <div className={`main-pane ${view === 'chat' ? '' : 'main-pane-scroll'}`}>
-        {view !== 'chat' && view !== 'notes' && view !== 'library' && view !== 'profile' && view !== 'chief-of-staff' && view !== 'tasks' && view !== 'calendar' && (
-          <div className="topbar"><button className="ghost" onClick={logout}>退出登录</button></div>
-        )}
-        {view === 'terms' ? (
-          <DashboardView />
+        {view === 'home' ? (
+          <HomeView username={username} conversations={conversations} onStart={beginAtHome}
+            onNavigate={selectView} onResume={id => navigate({ view: 'chat', id })} />
         ) : view === 'notes' ? (
-          <NotesView selectedId={routeId} onSelectNote={openNote} onStudyExcerpt={studyExcerpt} onLogout={logout} />
+          <NotesView onOpenGraph={() => selectView('graph')} selectedId={routeId} onSelectNote={openNote} onDiscussExcerpt={discussExcerpt} onLogout={logout} />
         ) : view === 'library' ? (
           <LibraryView id={routeId} page={route.page ?? 1} folder={route.folder ?? 'all'}
             onSelect={(id, page, folder) => navigate({ view: 'library', id, page, folder })} onLogout={logout} />
         ) : view === 'graph' ? (
           <GraphView />
-        ) : view === 'review' ? (
-          <ReviewView />
         ) : view === 'tasks' || view === 'calendar' ? (
           <ScheduleView key={view} view={view} onNavigate={selectView} />
         ) : view === 'chief-of-staff' ? (
@@ -313,6 +313,8 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
         ) : (
           <ChatView
             key={currentId ?? 'none'}
+            opening={opening?.id === currentId ? opening.text : undefined}
+            onOpeningConsumed={() => setOpening(null)}
             conversationId={currentId}
             submittedTurns={submittedTurns.current}
             conversationTitle={conversations.find((item) => item.id === currentId)?.title}
@@ -321,8 +323,6 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
             )}
             headerActions={(
               <>
-                <button type="button" className="workspace-icon-button" aria-label="学习偏好" title="学习偏好"
-                  onClick={() => setShowPreferences(true)}><SlidersHorizontal size={17} strokeWidth={1.6} aria-hidden="true" /></button>
                 <button type="button" className="workspace-icon-button" aria-label="删除当前对话" title="删除当前对话"
                   disabled={!currentId || busy} onClick={() => { setDeleteError(''); setDeleteTarget(currentId); }}>
                   <Trash2 size={17} strokeWidth={1.6} aria-hidden="true" />

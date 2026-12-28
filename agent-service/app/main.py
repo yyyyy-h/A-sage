@@ -16,14 +16,12 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import situation, note_memory, note_tool, profile_analysis, profile_graph, prompts, service, tool_harness
+from . import situation, note_memory, note_tool, profile_analysis, profile_graph, prompts
 from .contract import AgentRequest, AgentResponse
 from .embedding import EmbeddingUnavailable, SiliconFlowEmbedding
 from .provider import call_model, LlmProvider, LlmUnavailable
-from .study_workflow import WorkflowError
 from .model_api import gateway_owner, request_provider, router as model_router
 from .dialogue_api import router as dialogue_router
-from .teaching_api import router as teaching_router
 
 log = logging.getLogger(__name__)
 
@@ -38,12 +36,6 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="A-sage Agent Service", version="0.1.0", lifespan=lifespan)
 app.include_router(model_router)
 app.include_router(dialogue_router)
-app.include_router(teaching_router)
-
-
-@app.exception_handler(WorkflowError)
-async def workflow_error(_request, error: WorkflowError):
-    return JSONResponse(status_code=error.status, content={"code": error.code, "message": error.message})
 
 
 class EmbedRequest(BaseModel):
@@ -73,21 +65,11 @@ def health() -> dict[str, object]:
     return {
         "status": "UP",
         "prompts": {
-            "proposer": prompts.PROPOSER_VERSION,
-            "judge": prompts.JUDGE_VERSION,
-            "rubric": prompts.RUBRIC_VERSION,
-            "plan": prompts.PLAN_VERSION,
-            "ask": prompts.ASK_VERSION,
-            "audit": prompts.AUDIT_VERSION,
+            "dialogue": prompts.GENERAL_VERSION,
             "note": prompts.NOTE_VERSION,
         },
         "model": os.environ.get("LLM_MODEL", "deepseek-flash"),
     }
-
-
-@app.post("/v1/teach", response_model=AgentResponse)
-def teach(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> AgentResponse:
-    return service.run(req.model_copy(update={"role": "proposer"}), provider)
 
 
 @app.post("/v1/note", response_model=AgentResponse, dependencies=[Depends(gateway_owner)])
@@ -167,11 +149,6 @@ async def sync_profile_graph(req: profile_graph.SyncRequest, request: Request,
         raise HTTPException(503, "画像证据暂不可用") from None
 
 
-@app.post("/v1/audit", response_model=AgentResponse)
-def audit(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> AgentResponse:
-    return service.run(req.model_copy(update={"role": "audit"}), provider)
-
-
 @app.post("/v1/embed", response_model=EmbedResponse)
 def embed(request: EmbedRequest) -> EmbedResponse:
     """文本 → 向量。Java 负责把向量存进 pgvector；这里不碰数据库。"""
@@ -184,21 +161,6 @@ def embed(request: EmbedRequest) -> EmbedResponse:
     return EmbedResponse(vectors=result.vectors, model=result.model, dim=result.dim)
 
 
-@app.post("/v1/ask", response_model=AgentResponse)
-def ask(req: AgentRequest, provider: LlmProvider = Depends(get_provider),
-        x_study_data_capability: str | None = Header(default=None)) -> AgentResponse:
-    return tool_harness.run(req.model_copy(update={"role": "ask"}), provider, x_study_data_capability)
-
-
-@app.post("/v1/plan", response_model=AgentResponse)
-def plan(req: AgentRequest, provider: LlmProvider = Depends(get_provider),
-         x_study_data_capability: str | None = Header(default=None)) -> AgentResponse:
-    return tool_harness.run(req.model_copy(update={"role": "plan"}), provider, x_study_data_capability)
-
-
-@app.post("/v1/judge", response_model=AgentResponse)
-def judge(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> AgentResponse:
-    return service.run(req.model_copy(update={"role": "judge"}), provider)
 
 
 __all__ = ["app", "LlmUnavailable"]

@@ -57,10 +57,11 @@ function snippet(body: string, limit = 80): string {
  * 布局参照 NoteFlow：左边选柜子，中间是带摘要的列表，右边是正文。
  * 这样"找笔记"和"读笔记"在同一屏完成，不用来回展开折叠。
  */
-export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, onLogout }: {
+export default function NotesView({ selectedId, onSelectNote, onDiscussExcerpt, onOpenGraph, onLogout }: {
   selectedId: string | null;
   onSelectNote: (noteId: string | null, replace?: boolean, expectedId?: string | null) => void;
-  onStudyExcerpt: (noteId: string, excerpt: string) => Promise<void>;
+  onOpenGraph?: () => void;
+  onDiscussExcerpt: (noteId: string, excerpt: string) => Promise<void>;
   onLogout?: () => void;
 }) {
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
@@ -83,7 +84,7 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
   const listError = loadingList ? undefined : listStatus?.error;
   const [openedNote, setOpenedNote] = useState<NoteItem | null>(null);
   const [excerpt, setExcerpt] = useState<{ noteId: string; text: string } | null>(null);
-  const [startingStudy, setStartingStudy] = useState(false);
+  const [openingChat, setOpeningChat] = useState(false);
   const readingPane = useRef<HTMLDivElement>(null);
   const libraryHeader = useRef<HTMLElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -250,20 +251,20 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
 
   const selectedText = excerpt !== null && excerpt.noteId === selected?.id ? excerpt.text : '';
 
-  async function studySelection() {
-    if (selected === null || selectedText === '' || startingStudy) return;
+  async function discussSelection() {
+    if (selected === null || selectedText === '' || openingChat) return;
     if (selectedText.length > 4000) {
       setError('请选取不超过 4,000 字符的笔记段落。');
       return;
     }
-    setStartingStudy(true);
+    setOpeningChat(true);
     setError(null);
     try {
-      await onStudyExcerpt(selected.id, selectedText);
+      await onDiscussExcerpt(selected.id, selectedText);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setStartingStudy(false);
+      setOpeningChat(false);
     }
   }
   const total = notebooks.reduce((sum, n) => sum + n.noteCount, 0) + unfiledCount + agentCount;
@@ -421,6 +422,7 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
       <header ref={libraryHeader} className="collection-header library-header">
         <h1>笔记 <span className="library-count">{total} 篇</span></h1>
         <div className="collection-inline">
+          {onOpenGraph && <button className="ghost collection-action" onClick={onOpenGraph}>知识图谱</button>}
           <button className="primary collection-action" onClick={startNew}><SquarePen size={15} aria-hidden="true" />写笔记</button>
           {onLogout && <button type="button" className="ghost" onClick={onLogout}>退出登录</button>}
         </div>
@@ -675,10 +677,10 @@ export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, on
                     </div>
                   </details>
                   <button className={selectedText === '' ? 'ghost' : 'primary'}
-                          disabled={selectedText === '' || startingStudy}
+                          disabled={selectedText === '' || openingChat}
                           onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => void studySelection()}>
-                    {startingStudy ? '正在打开学习对话…' : '学习选中内容'}
+                          onClick={() => void discussSelection()}>
+                    {openingChat ? '正在打开对话…' : '讨论选中内容'}
                   </button>
                   <button className="ghost" onClick={() => startEdit(selected)}>
                     编辑

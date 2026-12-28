@@ -96,69 +96,122 @@ public class UserMemory {
     }
 
     ContextBuilder.Snapshot snapshot(UUID owner, LocalDate day, ContextBuilder.Audience audience, String query) {
-        var task = audience == ContextBuilder.Audience.PROFILE ? ContextBuilder.Task.OVERVIEW : ContextBuilder.Task.detect(query);
-        return snapshot(owner, day, audience, query, task);
+        if (audience == ContextBuilder.Audience.PROFILE)
+            return snapshot(owner, day, audience, query, ContextBuilder.Task.OVERVIEW);
+        return selected(owner, day, audience, recall.policy.select(query, ""));
     }
 
     ContextBuilder.Snapshot snapshot(UUID owner, LocalDate day, ContextBuilder.Audience audience,
-                                             String query, ContextBuilder.Task task) {
-        var pool = available(owner, day);
-        var visible = pool.stream()
-                .filter(entry -> ContextBuilder.eligible(audience, day, entry)).toList();
-        // Background analysis holds a job transaction. Keep its ranking local.
-        var ranked = audience == ContextBuilder.Audience.PROFILE
-                ? ProfileRecall.lexical(query, visible) : recall.rank(owner, query, visible);
-        return ContextBuilder.build(audience, day, ranked, ProfileConflict.changes(pool), task);
+                                     String query, ContextBuilder.Task task) {
+        return selected(owner, day, audience, new MemoryPolicy.Selection(task, query, null));
     }
 
-    void addConversationContext(Map<String, Object> body, UUID owner, LocalDate day, String query, boolean general) {
-        addConversationContext(body, owner, day, query, general, "");
+    ContextBuilder.Snapshot selected(UUID owner, LocalDate day, ContextBuilder.Audience audience,
+                                     MemoryPolicy.Selection selection) {
+        var task = selection.task();
+        if (task == ContextBuilder.Task.KNOWLEDGE)
+            return new ContextBuilder.Snapshot(List.of(), List.of(), false, java.util.Set.of(), Map.of());
+        var pool = ProfileConflict.current(available(owner, day).stream()
+                .filter(row -> MemoryLifetime.active(row, day)).toList());
+        return assemble(recall, owner, day, audience, selection, pool);
     }
 
-    void addConversationContext(Map<String, Object> body, UUID owner, LocalDate day, String query, boolean general, String previous) {
+    static ContextBuilder.Snapshot assemble(ProfileRecall recall, UUID owner, LocalDate day,
+                                             ContextBuilder.Audience audience, MemoryPolicy.Selection selection,
+                                             List<Entry> pool) {
+        var task = selection.task();
+        var visible = pool.stream().filter(entry -> ContextBuilder.eligible(audience, day, entry)).toList();
+        var changes = ProfileConflict.changes(pool);
+        String query = selection.lookup();
+        if (task == ContextBuilder.Task.KNOWLEDGE) return ContextBuilder.build(audience, day, List.of(), Map.of(), task);
+        if (audience == ContextBuilder.Audience.PROFILE)
+            return ContextBuilder.build(audience, day, ProfileRecall.lexical(query, visible), changes, task, query);
+
+        // Size after authorization and deduplication. Keep the original rows for pending-change propagation.
+        boolean full = MemoryPolicy.fits(ContextBuilder.distinct(visible), audience);
+        List<Entry> ranked;
+        if (full) {
+            ranked = ProfileRecall.lexical(query, visible);
+            task = ContextBuilder.Task.OVERVIEW;
+        } else {
+            // An uncertain intent can still have a useful query vector. If the provider is
+            // unavailable, retain the scoped pool for local ranking instead of dropping unmatched rows.
+            ranked = task == ContextBuilder.Task.COMPACT && selection.vector() == null
+                    ? ProfileRecall.lexical(query, visible) : recall.rank(owner, query, visible, selection.vector());
+            if (task == ContextBuilder.Task.COMPACT) task = ContextBuilder.Task.CHAT;
+        }
+        ranked = ProfileRecall.contextual(query, day, ranked);
+        return ContextBuilder.build(audience, day, ranked, changes, task, query);
+    }
+
+    MemoryPolicy.Selection select(String query, String previous) {
+        return recall.policy.select(query, previous);
+    }
+
+    MemoryPolicy.Scope addConversationContext(Map<String, Object> body, UUID owner, LocalDate day, String query, String previous) {
         boolean hasRecent;
-        if (general) {
-            boolean followUp = query.strip().matches("(继续|然后呢|那今天呢|那明天呢|再说说|展开说说|好|可以|为什么|go ahead|ok)[？?！!。]*");
-            String lookup = followUp && !previous.isBlank() ? query + " " + previous : query;
-            var context = snapshot(owner, day, ContextBuilder.Audience.DIALOGUE, lookup);
-            context.forDialogue(body);
+        var selection = select(query, previous);
+        var scope = selection.scope();
+        body.put("memoryScope", scope.name());
+        if (!scope.preload()) {
+            body.put("personalNotesAvailable", scope.allowsReads() && hasPersonalNotebooks(owner));
+            return scope;
+        }
+        var context = selected(owner, day, ContextBuilder.Audience.DIALOGUE, selection);
+        context.forDialogue(body);
+        if (selection.task() != ContextBuilder.Task.CHAT) {
             var rules = db.readInTenant(owner, sql -> PlanningReview.ruleValues(PlanningReview.rules(sql, owner)));
             if (!rules.isEmpty()) body.put("planningRules", rules);
-            hasRecent = context.hasConfirmedRecent();
-        } else {
-            hasRecent = addTeachingContext(body, owner, day, query + " " + previous);
         }
+        hasRecent = context.hasConfirmedRecent();
         body.put("personalNotesAvailable", hasRecent || hasPersonalNotebooks(owner));
+        return MemoryPolicy.Scope.PERSONAL;
     }
 
     public List<Entry> relevant(UUID owner, LocalDate today, String question) {
         return recall.rank(owner, question, available(owner, today));
     }
 
-    public boolean addTeachingContext(Map<String, Object> body, UUID owner, LocalDate day, String question) {
-        var study = ContextBuilder.study(relevant(owner, day, question));
-        study.forTeaching(body);
-        return study.hasConfirmedRecent();
-    }
-
-    public void addLearningPlanContext(Map<String, Object> facts, UUID owner, String goal) {
-        ContextBuilder.study(relevant(owner, null, goal)).forLearningPlan(facts);
-    }
 
     List<Map<String,Object>> searchConfirmed(UUID owner, LocalDate day, String text) {
+        return searchConfirmed(owner, day, text, "memory");
+    }
+
+    List<Map<String,Object>> searchConfirmed(UUID owner, LocalDate day, String text, String source) {
         String needle = ContextBuilder.comparisonKey(text);
         if (needle.isBlank()) return List.of();
-        var pool = available(owner, day);
+        var pool = ProfileConflict.current(available(owner, day).stream()
+                .filter(row -> MemoryLifetime.active(row, day)).toList());
         var changes = ProfileConflict.changes(pool);
         var visible = pool.stream()
                 .filter(e -> ContextBuilder.eligible(ContextBuilder.Audience.CHIEF, day, e)).toList();
         var pending = ContextBuilder.pendingIds(visible, changes);
-        return ContextBuilder.distinct(ProfileRecall.search(needle, visible)).stream()
+        var matches = matches(needle, source, visible);
+        var unique = ContextBuilder.distinct(matches);
+        // Contrast lookup has reserved slots for counterexamples.
+        return ("contrast".equals(source) ? unique :
+                MemoryLifetime.order(unique, day, ContextBuilder.Task.CHAT)).stream()
                 .limit(6).map(row -> {
                     var item = agentContext(row);
                     if (pending.contains(row.id())) item.put("needsCheck", true);
+                    if (row.profileTopic() != null) item.put("profileTopic", row.profileTopic());
+                    var gap = ProfileUnderstanding.topicGap(row, unique, pending);
+                    if (gap != null) item.put("possibleGap", gap);
                     return item;
                 }).toList();
+    }
+
+    static List<Entry> matches(String needle, String source, List<Entry> visible) {
+        return switch (source) {
+            case "memory" -> ProfileRecall.search(needle, visible);
+            case "overview" -> !List.of("recent", "profile").contains(needle) ? List.of() : visible.stream()
+                    .filter(row -> "recent".equals(needle) == "recent".equals(row.kind()))
+                    .sorted(java.util.Comparator.comparing(Entry::observedOn).reversed()).toList();
+            case "long_term", "recent" -> ProfileRecall.compact(needle, visible.stream()
+                    .filter(row -> "recent".equals(source) == "recent".equals(row.kind())).toList());
+            case "contrast" -> MemoryContrast.lookup(needle, visible);
+            default -> throw new IllegalArgumentException("Invalid memory source");
+        };
     }
 
     private List<Entry> available(UUID owner, LocalDate today) {

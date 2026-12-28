@@ -24,7 +24,6 @@ import org.springframework.http.ResponseEntity;
 @RequestMapping("/internal/study-data")
 public class StudyDataController {
     private final ToolHarness dialogue = new ToolHarness(ToolHarness.Scope.DIALOGUE);
-    private final ToolHarness teaching = new ToolHarness(ToolHarness.Scope.TEACHING);
     public static final String CAPABILITY = "X-Study-Data-Capability";
     public record Query(@NotBlank @Size(max = 200) String text) {}
     public record NoteDateQuery(java.time.LocalDate startDate, java.time.LocalDate endDate,
@@ -71,18 +70,6 @@ public class StudyDataController {
     public java.util.List<LibraryFiles.DocumentPage> libraryDocument(@RequestHeader(LibraryAccess.HEADER) String capability,
                                                                     @Valid @RequestBody LibraryRead read) {
         return dialogue.read(Tool.LIBRARY, () -> library.document(capability, read.fileId(), read.page()));
-    }
-
-    @PostMapping("/prerequisite")
-    public StudyDataAccess.PrerequisiteData prerequisite(@RequestHeader(CAPABILITY) String capability,
-                                                          @Valid @RequestBody Query query) {
-        return teaching.read(Tool.PREREQUISITES, () -> data.prerequisite(capability, query.text()));
-    }
-
-    @PostMapping("/planning-dependencies")
-    public StudyDataAccess.PlanningData planning(@RequestHeader(CAPABILITY) String capability,
-                                                 @Valid @RequestBody Query query) {
-        return teaching.read(Tool.PREREQUISITES, () -> data.planning(capability, query.text()));
     }
 
     @PostMapping("/notes")

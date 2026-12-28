@@ -15,6 +15,144 @@ class ContextBuilderTest {
                 null, "recent".equals(kind) ? date.plusDays(6) : null, false, false, null, null, null, null);
     }
 
+    @Test void timeWeightsUseMetadataAndRespectValidity() {
+        var old = entry("recent", "长期偏好", "confirmed", 6);
+        var fresh = entry("recent", "长期偏好", "confirmed", 1);
+        var chat = ContextBuilder.Task.CHAT;
+        assertThat(MemoryLifetime.active(old, today)).isTrue();
+        assertThat(MemoryLifetime.active(old, today.plusDays(1))).isFalse();
+        assertThat(MemoryLifetime.active(entry("interest", "未来", "confirmed", -1), today)).isFalse();
+        assertThat(MemoryLifetime.offset(old, today, chat))
+                .isGreaterThan(MemoryLifetime.offset(fresh, today, chat))
+                .isGreaterThan(MemoryLifetime.offset(old, today, ContextBuilder.Task.REVIEW));
+        var anchor = entry("interest", "最相关", "confirmed", 500);
+        assertThat(MemoryLifetime.order(List.of(anchor, old, fresh), today, chat))
+                .containsExactly(anchor, fresh, old);
+        assertThat(MemoryLifetime.order(List.of(old, fresh), today, chat)).startsWith(old);
+    }
+
+    @Test void extendedValidityAndReplacementOverrideDefaultWindow() {
+        var start = today.minusDays(20);
+        var extended = new UserMemory.Entry(UUID.randomUUID(), "recent", "阶段安排", "confirmed",
+                start, null, null, null, null, null, today, false, false, null, null, null, null);
+        var replaced = new UserMemory.Entry(UUID.randomUUID(), "recent", "已调整", "confirmed",
+                start, null, null, null, null, null, today, false, true, null, null, null, null);
+        var implicit = new UserMemory.Entry(UUID.randomUUID(), "recent", "默认期限", "confirmed",
+                start, null, null, null, null, null, null, false, false, null, null, null, null);
+        assertThat(MemoryLifetime.active(implicit, start.plusDays(14))).isTrue();
+        assertThat(MemoryLifetime.active(extended, today.plusDays(1))).isFalse();
+        for (var audience : ContextBuilder.Audience.values()) {
+            var snapshot = ContextBuilder.build(audience, today, List.of(replaced, implicit, extended));
+            assertThat(snapshot.recent()).containsExactly(extended);
+        }
+    }
+
+    @Test void stableConfirmationAndConstraintsSurviveAging() {
+        var chat = ContextBuilder.Task.CHAT;
+        var confirmed = new UserMemory.Entry(UUID.randomUUID(), "preference", "偏好", "confirmed",
+                today.minusYears(3), null, null, null, null, null, null, false, false, null, null, null, "user");
+        assertThat(MemoryLifetime.offset(confirmed, today, chat)).isZero();
+        assertThat(MemoryLifetime.offset(entry("constraint", "限制", "confirmed", 900), today, chat)).isZero();
+        assertThat(MemoryLifetime.offset(entry("tendency", "内容", "candidate", 80), today, chat))
+                .isGreaterThan(MemoryLifetime.offset(entry("interest", "内容", "candidate", 80), today, chat));
+    }
+
+    @Test void contrastReservesOtherDaysWithoutDecisionVerbs() {
+        var anchor = entry("tendency", "设计评审通常由同事发言", "confirmed", 50);
+        var others = List.of(anchor, entry("interest", "设计评审的案例集", "confirmed", 30),
+                entry("interest", "设计评审的资料", "confirmed", 30),
+                entry("recent", "设计评审是我主持的", "confirmed", 2),
+                entry("recent", "设计评审新的线索", "candidate", 1),
+                entry("recent", "拒绝推迟午饭", "confirmed", 1));
+        var hits = MemoryContrast.lookup("设计评审", others);
+        assertThat(hits).startsWith(anchor, others.get(3)).doesNotContain(others.get(4), others.get(5));
+        assertThat(MemoryContrast.lookup("海上航行", others)).isEmpty();
+        assertThat(MemoryContrast.reserve("设计评审", others)).startsWith(anchor, others.get(3));
+    }
+
+    @Test void compactCanRecoverDatedEvidenceAndRelatedConstraintsWithoutDirectWording() {
+        var safety = entry("constraint", "现场安全优先", "confirmed", 40);
+        var event = entry("recent", "现场设备故障暂停排练", "confirmed", 0);
+        var clue = entry("recent", "尚未确定", "candidate", 0);
+        var rows = List.of(safety, event, clue);
+        assertThat(BaselineContrast.compact("今天为什么停工", rows, today)).containsExactly(event, safety);
+        assertThat(BaselineContrast.compact("昨天为什么停工", rows, today)).isEmpty();
+        assertThat(BaselineContrast.compact("解释快速排序", rows, today)).isEmpty();
+    }
+
+    @Test void comparisonSurvivesBudgetButNotExpiration() {
+        var rows = new java.util.ArrayList<UserMemory.Entry>();
+        rows.add(entry("recent", "设计评审现场", "confirmed", 0));
+        rows.add(entry("recent", "另一件事", "confirmed", 0));
+        rows.add(entry("recent", "设计评审由我主持", "confirmed", 6));
+        rows.add(entry("recent", "设计评审旧状态", "confirmed", 7));
+        rows.add(entry("recent", "讨论预算", "confirmed", 1));
+        rows.add(entry("recent", "讨论方案", "confirmed", 2));
+        var snapshot = ContextBuilder.build(ContextBuilder.Audience.CHIEF, today, rows, java.util.Map.of(),
+                ContextBuilder.Task.COMPACT, "设计评审");
+        assertThat(snapshot.recent()).hasSize(4).contains(rows.get(0), rows.get(1), rows.get(2))
+                .doesNotContain(rows.get(3));
+    }
+
+    @Test void comparesRevisionsWithinBudgetAndKeepsChiefBlindToCandidate() {
+        var prior = themed("沟通", "希望先看摘要", "confirmed");
+        var next = themed("沟通", "希望先看详细数据", "candidate");
+        var rows = List.of(prior, themed("运动", "跑步", "confirmed"), themed("早餐", "燕麦", "confirmed"),
+                themed("音乐", "钢琴", "confirmed"), next);
+        var changes = ProfileConflict.changes(rows);
+        var dialogue = ContextBuilder.build(ContextBuilder.Audience.DIALOGUE, today, rows, changes,
+                ContextBuilder.Task.COMPACT);
+        assertThat(dialogue.stable()).hasSize(4).startsWith(prior, next);
+        assertThat(dialogue.observations().getFirst()).containsEntry("comparison", "revision-1");
+        assertThat(dialogue.observations().get(1)).containsEntry("comparison", "revision-1")
+                .containsEntry("preliminary", true);
+        var chief = ContextBuilder.build(ContextBuilder.Audience.CHIEF, today, rows, changes);
+        assertThat(chief.stable()).doesNotContain(next);
+        assertThat(chief.observations().getFirst()).containsEntry("needsCheck", true).doesNotContainKey("comparison");
+        var alone = ContextBuilder.build(ContextBuilder.Audience.DIALOGUE, today, List.of(prior), changes);
+        assertThat(alone.comparisons()).isEmpty();
+    }
+
+    @Test void oneOptionalGapPerTopicPrefersUsersCorrection() {
+        var explicit = new UserMemory.Entry(UUID.randomUUID(), "tendency", "只在周三开例会", "confirmed", today,
+                null, null, null, null, null, null, false, false, "会议", null, null, "user");
+        var automatic = new UserMemory.Entry(UUID.randomUUID(), "tendency", "常有临时会议", "confirmed", today,
+                null, null, null, null, null, null, true, false, "会议", null, null, "note");
+        var rows = List.of(explicit, automatic);
+        assertThat(ProfileUnderstanding.topicGap(automatic, rows, java.util.Set.of())).isNull();
+        assertThat(ProfileUnderstanding.topicGap(explicit, rows, java.util.Set.of())).isEqualTo("repeatability");
+        assertThat(ProfileUnderstanding.topicGap(automatic, rows, java.util.Set.of(automatic.id())))
+                .isEqualTo("applicability");
+        assertThat(ProfileUnderstanding.topicGap(explicit, rows, java.util.Set.of(automatic.id()))).isNull();
+    }
+
+    @Test void correctedClaimAndUnrelatedTopicsStaySeparateAcrossBothEntrances() {
+        var confirmed = new UserMemory.Entry(UUID.randomUUID(), "tendency", "只有周三安排例会", "confirmed", today,
+                null, null, null, null, null, null, false, false, "会议", null, null, "user");
+        var old = new UserMemory.Entry(UUID.randomUUID(), "tendency", "每天开会", "confirmed", today.minusDays(2),
+                null, null, null, null, null, null, false, true, "会议", null, null, "user");
+        var delayed = entry("recent", "中午推迟，晚上已完成，原因是临时会议", "confirmed", 1);
+        var pool = List.of(old, confirmed, delayed);
+        for (var audience : List.of(ContextBuilder.Audience.DIALOGUE, ContextBuilder.Audience.CHIEF)) {
+            var snapshot = UserMemory.assemble(null, UUID.randomUUID(), today, audience,
+                    new MemoryPolicy.Selection(ContextBuilder.Task.REVIEW, "复盘会议", null), pool);
+            assertThat(snapshot.stable()).containsExactly(confirmed);
+            assertThat(snapshot.recent()).containsExactly(delayed);
+            assertThat(snapshot.observations().getFirst()).containsEntry("possibleGap", "repeatability");
+        }
+    }
+
+    @Test void staleInferenceCannotReopenLaterConfirmation() {
+        var old = new UserMemory.Entry(UUID.randomUUID(), "tendency", "旧推断", "candidate",
+                today.minusDays(1), null, null, UUID.randomUUID(), null, null, null, false, false,
+                "沟通", null, null, null);
+        var prior = themed("沟通", "用户已纠正", "confirmed");
+        var unrelated = themed("节奏", "新线索", "candidate");
+        var rows = List.of(old, unrelated, prior);
+        assertThat(ProfileConflict.current(rows)).containsExactly(unrelated, prior);
+        assertThat(ProfileConflict.changes(rows)).isEmpty();
+    }
+
     @Test void separatesTemporaryObservationsAndLimitsDisclosure() {
         var stable = entry("preference", "留出缓冲", "confirmed", 100);
         var current = entry("recent", "最近忙", "confirmed", 6);
@@ -137,7 +275,20 @@ class ContextBuilderTest {
         assertThat(ProfileUnderstanding.assess(List.of(claim.apply(reason + "，可能是这样")), false).reason()).isFalse();
         assertThat(ProfileUnderstanding.assess(rows, false).level()).isEqualTo(ProfileUnderstanding.Level.BOUNDARY);
         assertThat(ProfileUnderstanding.assess(rows, true).level()).isEqualTo(ProfileUnderstanding.Level.FACT);
+        assertThat(ProfileUnderstanding.gap(detailed, false)).isNull();
+        assertThat(ProfileUnderstanding.gap(detailed, true)).isEqualTo("applicability");
+        assertThat(ProfileUnderstanding.gap(claim.apply(fact), false)).isEqualTo("reason");
+        assertThat(ProfileUnderstanding.gap(claim.apply(reason), false)).isEqualTo("boundary");
+        assertThat(ProfileUnderstanding.gap(themed("作息", fact, "candidate"), true)).isNull();
+        assertThat(ProfileUnderstanding.gap(entry("recent", fact, "confirmed", 0), true)).isNull();
         quotes.remove(1);
+        assertThat(ProfileUnderstanding.gap(detailed, false)).isEqualTo("repeatability");
+        var snapshot = ContextBuilder.build(ContextBuilder.Audience.CHIEF, today, rows);
+        var body = new java.util.HashMap<String, Object>();
+        snapshot.forChief(body);
+        assertThat(((java.util.Map<?,?>)((List<?>)body.get("confirmedProfile")).getFirst()).get("possibleGap"))
+                .isEqualTo("repeatability");
+        assertThat(snapshot.observations().getFirst()).containsEntry("possibleGap", "repeatability");
         assertThat(ProfileUnderstanding.assess(rows, false).level()).isEqualTo(ProfileUnderstanding.Level.FACT);
     }
 
@@ -198,26 +349,6 @@ class ContextBuilderTest {
         assertThat(calls).containsExactly("写作", a.content(), "写作", "写作", b.content());
     }
 
-    @Test void studyBudgetsApplyAfterDedupAndOnlyTeachingGetsOverflow() {
-        var rows = new java.util.ArrayList<UserMemory.Entry>();
-        for (int i = 0; i < 40; i++) rows.add(entry("interest", "主题" + i, "confirmed", 1));
-        for (int i = 0; i < 8; i++) rows.add(entry("recent", "进展" + i, "candidate", 1));
-        rows.add(entry("interest", "主题1", "confirmed", 2));
-        var node = new java.util.HashMap<String,Object>();
-        ContextBuilder.study(rows).forTeaching(node);
-        assertThat(node).doesNotContainKey("profilePool");
-        rows.add(entry("recent", "额外进展", "confirmed", 1));
-        var study = ContextBuilder.study(rows);
-        assertThat(study.hasConfirmedRecent()).isTrue();
-        study.forTeaching(node);
-        assertThat((List<?>) node.get("profilePool")).hasSize(49);
-        var plan = new java.util.HashMap<String,Object>();
-        study.forLearningPlan(plan);
-        assertThat(plan).containsOnlyKeys("user_memory", "recent_status");
-        assertThat((List<?>) plan.get("user_memory")).hasSize(40);
-        assertThat((List<?>) plan.get("recent_status")).hasSize(8);
-    }
-
     @Test void taskChangesSelectionWithinAudienceLimits() {
         var regular = entry("preference", "喜欢推理小说", "confirmed", 1);
         var plan = entry("preference", "会议间留出缓冲", "confirmed", 1);
@@ -228,18 +359,18 @@ class ContextBuilderTest {
             rows.add(entry("recent", "近况记录" + i, "confirmed", 1));
         }
         for (var audience : List.of(ContextBuilder.Audience.DIALOGUE, ContextBuilder.Audience.CHIEF)) {
-            java.util.function.Function<String, ContextBuilder.Snapshot> select = query ->
-                    ContextBuilder.build(audience, today, rows, java.util.Map.of(), ContextBuilder.Task.detect(query));
-            var chat = select.apply("推荐一本书");
+            java.util.function.Function<ContextBuilder.Task, ContextBuilder.Snapshot> select = task ->
+                    ContextBuilder.build(audience, today, rows, java.util.Map.of(), task);
+            var chat = select.apply(ContextBuilder.Task.CHAT);
             assertThat(chat.stable()).hasSize(16).startsWith(regular);
             assertThat(chat.recent()).hasSize(6);
-            var schedule = select.apply("明天怎么安排");
+            var schedule = select.apply(ContextBuilder.Task.PLAN);
             assertThat(schedule.stable()).hasSize(24).startsWith(plan);
             assertThat(schedule.recent()).hasSize(10);
-            var reflection = select.apply("回顾昨天的日程");
+            var reflection = select.apply(ContextBuilder.Task.REVIEW);
             assertThat(reflection.stable()).hasSize(12).startsWith(review);
             assertThat(reflection.recent()).hasSize(audience.recent);
-            assertThat(select.apply("你对我的了解").stable()).hasSize(Math.min(63, audience.stable));
+            assertThat(select.apply(ContextBuilder.Task.OVERVIEW).stable()).hasSize(Math.min(63, audience.stable));
         }
     }
 

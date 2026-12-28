@@ -23,14 +23,6 @@
     animation: ui-reveal var(--motion-fast) var(--motion-ease);
   }
 
-  :is(.workspace-nav-item, .workspace-icon-button, .workspace-account-trigger, .conv-item,
-      .notebook-item, .note-row, .document-library-row, .document-library-folders button,
-      .profile-stat, .profile-filters button, .profile-settings-row,
-      .schedule-modes button) {
-    transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease,
-      color var(--motion-fast) ease;
-  }
-
   .profile-stat-top > svg {
     transition: translate var(--motion-fast) var(--motion-ease), rotate var(--motion-fast) var(--motion-ease);
   }
@@ -63,7 +55,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
-  button:active:not(:disabled) { transform: none; }
 
   .profile-refreshing {
     animation: none;

@@ -4,8 +4,6 @@ import subprocess
 import sys
 
 from app.note_reads import NoteReads
-from app.teaching_api import prerequisite_reader
-from app.tool_harness import StudyToolHarness
 
 
 def test_conversation_and_profile_import_without_teaching_runtime():
@@ -19,10 +17,6 @@ from app import dialogue_api, note_memory, profile_analysis, profile_recall, sit
 
 def test_note_and_prerequisite_capabilities_are_not_interchangeable(monkeypatch):
     monkeypatch.setenv("STUDY_DATA_BASE_URL", "http://test")
-    assert prerequisite_reader(None) is None
-    assert callable(prerequisite_reader("teaching"))
-    reader = StudyToolHarness("dialogue_node", "teaching", "http://test")
     notes = NoteReads("notes", "http://test")
     for name in ("lookup_prerequisite", "lookup_planning_dependencies"):
         assert notes.lookup(name, "topic")[1]["status"] == "denied"
-    assert reader.lookup("search_notes", "topic")[1]["status"] == "denied"

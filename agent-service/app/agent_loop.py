@@ -21,6 +21,10 @@ def run_loop(decide: Callable[[int], Read | Finish[T]], stop: Callable[[str], T]
              *, max_reads: int, seconds: float = 150) -> T:
     """Reserve a final model decision after the last observation. Never replay a read."""
     deadline = monotonic() + seconds
+    def finalize(reason):
+        result = stop(reason)
+        return stop("timeout") if monotonic() >= deadline else result
+
     seen = set()
     for remaining in range(max_reads, -1, -1):
         if monotonic() >= deadline:
@@ -31,9 +35,9 @@ def run_loop(decide: Callable[[int], Read | Finish[T]], stop: Callable[[str], T]
         if isinstance(decision, Finish):
             return decision.value
         if not remaining:
-            return stop("limit")
+            return finalize("limit")
         if decision.key in seen:
-            return stop("duplicate")
+            return finalize("duplicate")
         seen.add(decision.key)
         decision.execute()
     raise AssertionError("unreachable")

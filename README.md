@@ -58,11 +58,11 @@ The Chief of Staff distinguishes discussion from an instruction to act. A propos
 >
 > Confirming a full daily plan can replace upcoming Chief of Staff entries and overwrite conflicting events. Direct imports preserve overlapping commitments.
 
-### Knowledge and learning
+### Notes and knowledge graph
 
 The personal library accepts PDF, Word, Excel, PowerPoint, plain text, and common image formats. Files can be uploaded, pasted into a conversation, or selected from the library. The maximum file size is **25 MB**. The Chief of Staff reads up to **eight extracted pages per attachment**. Excel extraction preserves visible worksheet names, row numbers, and column positions.
 
-A question can develop into a structured learning path with prerequisites and milestones. Each topic supports follow-up questions, teach-back, and self-assessment. Selected note passages can serve as the starting point for a lesson. Approved drafts and concept relationships can be saved to notebooks and the knowledge graph.
+Select a passage in a note to start a discussion. Save approved drafts to a notebook and explore connections between concepts in the knowledge graph.
 
 The personal profile brings together preferences, interests, and recent observations from conversations and authorized notes. Profile entries can be reviewed and managed independently of planning memory.
 
@@ -113,7 +113,7 @@ In PowerShell, run the command on one line without the trailing backslashes.
 
 Sign in at [localhost:8080](http://localhost:8080). Open the account menu in the lower-left corner, select **User Center**, then save and enable a personal DeepSeek API key.
 
-**Data and model access.** Conversations, planning, teaching, assessment, note drafting, memory extraction, and indexing summaries use the active account’s model credentials. These features send relevant context to the configured model provider. Notes remain available for browsing and editing without a model key.
+**Data and model access.** Conversations, planning, note drafting, memory extraction, and indexing summaries use the active account’s model credentials. These features send relevant context to the configured model provider. Notes remain available for browsing and editing without a model key.
 
 ## Deployment
 
@@ -148,7 +148,7 @@ docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.gr
 
 Graphiti links active profile entries to supporting evidence. Neo4j uses a dedicated persistent volume. Disabling shared embeddings pauses new evidence ingestion. Existing relationships remain readable, and notes remain searchable by keyword and date.
 
-**Web search.** The teaching agent can consult external sources and cite them in its response. Search uses the active account’s DeepSeek key. Set `WEB_SEARCH_ENABLED=false` to disable it. Web search, note retrieval, and preliminary queries for formal answers share a single query allowance per turn. See [DeepSeek search billing](https://api-docs.deepseek.com/guides/search/#billing).
+**Web search.** The conversation agent can consult external sources and cite them in its response. Search uses the active account’s DeepSeek key. Set `WEB_SEARCH_ENABLED=false` to disable it. See [DeepSeek search billing](https://api-docs.deepseek.com/guides/search/#billing).
 
 </details>
 
@@ -159,7 +159,7 @@ Graphiti links active profile entries to supporting evidence. Neo4j uses a dedic
 | --- | --- |
 | Planning | `/chief-of-staff`, `/tasks`, `/calendar` |
 | Personal workspace | `/chat`, `/notes`, `/library`, `/profile` |
-| Learning | `/graph`, `/review`, `/terms` |
+| Knowledge graph | `/graph` |
 
 Direct links to `/chat/<ID>` and `/notes/<ID>` enforce account-level access controls.
 
@@ -177,7 +177,6 @@ flowchart TD
     API --> PG
     Workflow --> PG
     Workflow --> Node["Conversation"]
-    API -->|Explicit learning mode| Planner["Learning planner"]
     Chief --> Model["Python model runtime"]
     Node --> Model
     Profile --> Model
@@ -192,11 +191,9 @@ flowchart TD
 | --- | --- |
 | **Chief of Staff** | Combines authorized notes, confirmed profile information, and planning memory. Calendar and task changes share a database transaction with their conversation receipt. |
 | **Profile analysis** | Extracts observations from conversations and permitted notes in the background. The optional evidence graph preserves links to supporting material. |
-| **Conversation** | Uses recent messages, profile context, and permitted sources. Ordinary turns cannot launch a learning path. |
+| **Conversation** | Uses recent messages, profile context, and permitted sources. |
 | **Model runtime** | Account credentials and model selection are forwarded by the backend. The Chief of Staff requires the internal Agent service for both streaming and synchronous model calls. A missing terminal event aborts the turn. |
 | **Tool execution** | The backend checks the tool scope and preserves per-resource access checks. The Chief of Staff can issue one authorized write batch per turn. Model retries never replay writes. |
-| **Learning planner** | Establishes prerequisites, sequencing, and the purpose of each topic when a learning path is requested. |
-| **Teaching workflow** | Persists accepted paths, progress, and evidence of mastery in the `teaching_workflow` schema. Java validates and commits the initial formal lesson atomically. |
 | **Conversation harness** | Correlates model calls, prompt versions, latency, and tool outcomes by request ID. Long conversations are compacted within a token budget, with original messages available for reference. |
 
 ### Context assembly
@@ -217,7 +214,7 @@ Further reading · [Teaching and persistence](docs/09-教学Agent与持久层架
 | --- | --- |
 | [`frontend/`](frontend/) | React, TypeScript, and the workspace interface |
 | [`backend/`](backend/) | Java 21, Spring Boot, and database migrations |
-| [`agent-service/`](agent-service/) | Python 3.12, teaching workflows, and evaluations |
+| [`agent-service/`](agent-service/) | Python 3.12, dialogue and document processing, and evaluations |
 | [`contracts/`](contracts/) | Shared JSON schemas and test fixtures |
 
 ### Local frontend
@@ -244,7 +241,7 @@ bash scripts/verify-frontend.sh
 
 ### Dialogue evaluation
 
-The workflow evaluation tests when to answer directly, reuse an existing task, or generate a new plan. The quality evaluation compares direct responses with responses guided by human-authored reference tasks. It requires a model key.
+The dialogue evaluations use synthetic cases. The quality evaluation requires a model key.
 
 ~~~bash
 docker compose --env-file .env.docker exec -T agent python -m app.dialogue_eval

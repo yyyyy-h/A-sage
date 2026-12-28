@@ -1,0 +1,76 @@
+/* Keep position specificity below the existing absolute calendar and editor controls. */
+:where(button):not(:where(.pg-field *, .workspace-sidebar-scrim,
+  .note-text-box-move, .note-text-box-resize, .notebook-cover)) {
+  position: relative;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(button, summary):not(.pg-field *) {
+    transition: background-color 200ms ease, color 180ms ease, border-color 220ms ease,
+      box-shadow 260ms var(--motion-ease), opacity 180ms ease, filter 220ms ease,
+      transform 180ms var(--motion-ease), scale 320ms cubic-bezier(.18,.9,.25,1.3), translate 280ms var(--motion-ease);
+  }
+  :is(button, summary):not(.pg-field *):active:not(:disabled, [aria-disabled=true],
+    .workspace-sidebar-scrim, .note-text-box-resize, .note-text-box-move) {
+    scale: .982;
+    transition-duration: 85ms;
+  }
+  button:is(.workspace-icon-button, .home-send, .chat-send, .conv-delete):enabled:active {
+    scale: .91;
+  }
+}
+
+@media (any-hover: hover) and (prefers-reduced-motion: no-preference) {
+  :where(button):not(:where(.pg-field *, .workspace-sidebar-scrim,
+    .note-text-box-move, .note-text-box-resize, .notebook-cover, .sage-home button:not(.home-send)))::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    background: radial-gradient(ellipse 88px 54px at var(--glint-x,50%) var(--glint-y,50%),
+      var(--glint,light-dark(#6285bd29,#a6caff29)), transparent 100%);
+    opacity: 0;
+    transition: opacity 340ms ease;
+  }
+  :where(button):not(:where(.pg-field *, :disabled, [aria-disabled=true], .notebook-cover, .note-text-box-resize)):hover::after {
+    opacity: 1;
+    transition-duration: 150ms;
+  }
+  button.primary { --glint: light-dark(#ffffff38,#57759735) }
+  button.home-send { --glint: #ffffff36 }
+  button:is(.primary, .ghost, .new-chat, .choice-trigger, .home-send, .chip, .collection-action):enabled:hover {
+    translate: 0 -1.5px;
+    border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
+    box-shadow: 0 5px 13px -5px light-dark(#21345235,#0009), 0 1px 3px #1725350c;
+  }
+  button:is(.primary, .home-send):enabled:hover {
+    border-color: transparent;
+    box-shadow: 0 7px 19px -6px light-dark(#2039585c,#000b), inset 0 1px 0 #ffffff26;
+  }
+  button:is(.primary, .ghost, .new-chat, .choice-trigger, .home-send, .chip, .collection-action):enabled:hover:active {
+    translate: 0 0;
+    box-shadow: inset 0 1px 3px #0002;
+  }
+  :is(.sage-nav-group button, .workspace-icon-button, .new-chat, .home-input button,
+      .home-brief button, .home-echo button, .chat-send, .conv-item):not(:disabled) > :is(svg, .conv-title) {
+    transition: translate 300ms var(--motion-ease), scale 320ms var(--motion-ease),
+      rotate 340ms var(--motion-ease), color 200ms ease, opacity 200ms ease;
+  }
+  :is(.workspace-nav-item, .conv-item):enabled:hover > :is(svg, .conv-title) {
+    translate: 3px 0;
+    color: var(--text);
+  }
+  :is(.workspace-icon-button, .new-chat, .home-input button):enabled:hover > svg {
+    scale: 1.1;
+  }
+  :is(.new-chat, .home-input button:first-child):enabled:hover > svg { rotate: 12deg }
+  :is(.home-send, .chat-send):enabled:hover > svg { translate: 0 -2px }
+  :is(.home-brief, .home-echo) button:enabled:hover > svg:last-child {
+    translate: 2px -2px;
+    opacity: 1;
+  }
+  .sage-home button:not(.home-send):enabled:hover { color: var(--ink) }
+  .home-echo button:enabled:hover > svg:first-child { rotate: -24deg }
+  summary:not(.pg-field *):hover { color: var(--text) }
+}

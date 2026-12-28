@@ -2,7 +2,6 @@ package com.notesagent.chat;
 
 import com.notesagent.api.ApiException;
 import com.notesagent.notes.NoteService;
-import com.notesagent.study.StudyWorkflowClient;
 import com.notesagent.tenant.TenantContext;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,12 +20,10 @@ public class ConversationService {
     private final ConversationRepository repo;
 
     private final NoteService notes;
-    private final StudyWorkflowClient workflow;
 
-    public ConversationService(ConversationRepository repo, NoteService notes, StudyWorkflowClient workflow) {
+    public ConversationService(ConversationRepository repo, NoteService notes) {
         this.repo = repo;
         this.notes = notes;
-        this.workflow = workflow;
     }
 
     public Map<String, Object> create(String title, UUID noteId, String excerpt) {
@@ -43,7 +40,7 @@ public class ConversationService {
             if (!"active".equals(note.status())) {
                 throw new ApiException(404, "NOTE_NOT_FOUND", "笔记不存在");
             }
-            t = "学习：" + note.title();
+            t = "讨论：" + note.title();
             repo.insertFromNote(ownerId, id, truncate(t), noteId, excerpt.strip());
         }
         Map<String, Object> body = new LinkedHashMap<>();
@@ -67,41 +64,16 @@ public class ConversationService {
         return Map.of("items", items, "total", items.size());
     }
 
-    /** 对话详情（含学习状态），切回对话时用它恢复进度。 */
+    /** 对话详情和原笔记引用。 */
     public Map<String, Object> detail(UUID conversationId) {
         UUID ownerId = TenantContext.require();
         String title = repo.title(ownerId, conversationId)
                 .orElseThrow(() -> new ApiException(404, "CONVERSATION_NOT_FOUND", "对话不存在"));
-        var state = repo.studyState(ownerId, conversationId).orElse(
-                new ConversationRepository.StudyState(null, null));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("id", conversationId.toString());
         body.put("title", title);
-        body.put("currentSessionId", state.sessionId() == null ? null : state.sessionId().toString());
-        body.put("lastRecitationId",
-                state.recitationId() == null ? null : state.recitationId().toString());
         body.put("noteSource", repo.noteSource(ownerId, conversationId).orElse(null));
         return body;
-    }
-
-    public void updatePlan(UUID conversationId, UUID messageId, UUID sessionId) {
-        if (sessionId != null) {
-            workflow.adopt(conversationId, messageId, sessionId);
-            return;
-        }
-        UUID ownerId = TenantContext.require();
-        if (!repo.cancelPlan(ownerId, conversationId, messageId)) {
-            throw new ApiException(409, "PLAN_NOT_PENDING", "路径已处理或已不存在，请刷新对话");
-        }
-    }
-
-    /** 更新对话级学习状态（只覆盖传入的字段）。 */
-    public Map<String, Object> updateStudyState(UUID conversationId, UUID sessionId, UUID recitationId) {
-        UUID ownerId = TenantContext.require();
-        repo.title(ownerId, conversationId)
-                .orElseThrow(() -> new ApiException(404, "CONVERSATION_NOT_FOUND", "对话不存在"));
-        repo.setStudyState(ownerId, conversationId, sessionId, recitationId);
-        return detail(conversationId);
     }
 
     public Map<String, Object> messages(UUID conversationId) {

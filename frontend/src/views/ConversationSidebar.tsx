@@ -81,7 +81,7 @@ export default function ConversationSidebar({
 
   return (
     <aside id="conversation-sidebar" className={`sidebar${mobileOpen ? ' sidebar-open' : ''}`}
-           inert={!visible} aria-hidden={!visible} aria-label="学习对话">
+           inert={!visible} aria-hidden={!visible} aria-label="对话导航">
       <div className="sidebar-content">
         <div className="sidebar-heading">
           <div className="flex min-w-0 items-center gap-2.5"><WorkspaceMark /><strong className="text-sm">A-sage</strong></div>
@@ -94,7 +94,7 @@ export default function ConversationSidebar({
         <div className="workspace-sidebar-scroll">
         {navigation}
         <div className="conv-list">
-          <h2>对话记录</h2>
+          <h2>最近对话</h2>
           {conversations.length === 0 && <p className="conv-empty">还没有对话</p>}
           {groups.map((group, index) => group.length > 0 && (
             <section key={groupLabels[index]} className="conv-group">

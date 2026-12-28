@@ -15,14 +15,6 @@ function dialogueStream(response: object) {
   });
 }
 
-const SSE_TEACH_DONE =
-  'event:done\ndata:{"status":"explained",'
-  + '"explanation":"幂等指同一请求重复执行对状态影响相同。",'
-  + '"newTerms":["进程"],"newTermCount":1,'
-  + '"usage":[{"role":"node","tokens_in":400,"tokens_out":80}],'
-  + '"diagram":{"knowledgeMap":"重试 → 幂等","mechanismSteps":['
-  + '{"id":"step-1","text":"收到第一次请求。"},{"id":"step-2","text":"重试时检查处理记录。"}],'
-  + '"commentary":"幂等指同一请求重复执行对状态影响相同。"}}\n\n';
 
 /** 简易路由式假 fetch：按「方法 + URL 片段」匹配，**最长片段优先**。 */
 function mockFetch(handlers: Handler[]) {
@@ -55,6 +47,28 @@ function mockFetch(handlers: Handler[]) {
 }
 
 describe('App（聊天式）', () => {
+  it('首页不预建对话，首次发送只提交一次', async () => {
+    window.history.replaceState(null, '', '/');
+    const mock = mockFetch([
+      ['GET', '/api/workspace/events', []],
+      ['GET', '/api/workspace/tasks', [{ title: '校对说明', status: 'todo', id: 't' }]],
+      ['GET', '/api/conversations/c1/messages', { items: [] }],
+      ['GET', '/api/conversations/c1', {}],
+      ['GET', '/api/conversations', { items: [] }],
+      ['POST', '/api/conversations/c1/messages', { id: 'm1' }],
+      ['POST', '/api/conversations/respond/stream', () => dialogueStream({ action: 'reply', answer: '第一条回复' })],
+      ['POST', '/api/conversations', { id: 'c1' }],
+    ]);
+    render(<App initialSession />);
+    expect(await screen.findByText('校对说明')).toBeVisible();
+    expect(mock.mock.calls.some(([,request]) => request?.method === 'POST')).toBe(false);
+    fireEvent.change(screen.getByLabelText('和 A-sage 对话'), { target: { value: '聊聊最近的事' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(await screen.findByText('第一条回复')).toBeVisible();
+    expect(window.location.pathname).toBe('/chat/c1');
+    expect(mock.mock.calls.filter(([url]) => String(url).includes('respond/stream'))).toHaveLength(1);
+  });
+
   it('在标题区显示对话名称，并从右侧导航跳到某条提问', async () => {
     mockFetch([
       ['GET', '/api/conversations/c1/messages', { items: [
@@ -77,7 +91,7 @@ describe('App（聊天式）', () => {
   });
 
   beforeEach(() => {
-    window.history.replaceState(null, '', '/');
+    window.history.replaceState(null, '', '/chat');
     sessionStorage.clear();
     localStorage.removeItem('notes-agent.conversationSidebarCollapsed');
   });
@@ -260,7 +274,7 @@ describe('App（聊天式）', () => {
     await waitFor(() => expect(composer).toBeEnabled());
     fireEvent.change(composer, { target: { value: '还没有发送的草稿' } });
     fireEvent.click(screen.getByRole('button', { name: '收起对话边栏' }));
-    expect(screen.queryByRole('complementary', { name: '学习对话' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('complementary', { name: '对话导航' })).not.toBeInTheDocument();
     expect(screen.getByRole('navigation', { name: '主导航' })).toBeVisible();
     expect(composer).toHaveValue('还没有发送的草稿');
     expect(screen.getByRole('button', { name: '展开对话边栏' })).toHaveFocus();
@@ -269,7 +283,7 @@ describe('App（聊天式）', () => {
     render(<App initialSession />);
     await screen.findByRole('heading', { name: '讨论' });
     fireEvent.click(screen.getByRole('button', { name: '展开对话边栏' }));
-    expect(screen.getByRole('complementary', { name: '学习对话' })).toBeVisible();
+    expect(screen.getByRole('complementary', { name: '对话导航' })).toBeVisible();
     expect(screen.getByRole('button', { name: '收起对话边栏' })).toHaveFocus();
   });
 
@@ -287,48 +301,16 @@ describe('App（聊天式）', () => {
     const toggle = screen.getByRole('button', { name: '展开对话边栏' });
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('complementary', { name: '学习对话' })).toHaveClass('sidebar-open');
+    expect(screen.getByRole('complementary', { name: '对话导航' })).toHaveClass('sidebar-open');
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('complementary', { name: '学习对话' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('complementary', { name: '对话导航' })).not.toBeInTheDocument();
   });
 
   it('未登录时显示登录表单', () => {
     render(<App initialSession={false} />);
     expect(screen.getByRole('button', { name: '登录' })).toBeInTheDocument();
     expect(screen.getByText(/注册已关闭/)).toBeInTheDocument();
-  });
-
-  it('可从聊天顶部修改已保存的跨会话学习偏好', async () => {
-    const fetchMock = mockFetch([
-      ['GET', '/api/learning-preferences', { structure: '', examples: '', pace: '' }],
-      ['GET', '/api/learning-preferences/suggestions', [{
-        field: 'structure', text: '先看整体关系', conversations: 2, evidence: ['先看整体让我理解了'],
-      }]],
-      ['PUT', '/api/learning-preferences', { structure: '先看整体关系', examples: '', pace: '' }],
-    ]);
-    render(<App initialSession />);
-    const dialogPrototype = HTMLDialogElement.prototype;
-    const nativeShowModal = Object.getOwnPropertyDescriptor(dialogPrototype, 'showModal');
-    if (!nativeShowModal) {
-      Object.defineProperty(dialogPrototype, 'showModal', {
-        configurable: true,
-        value(this: HTMLDialogElement) { this.open = true; },
-      });
-    }
-    try {
-      fireEvent.click(screen.getByRole('button', { name: '学习偏好' }));
-    } finally {
-      if (!nativeShowModal) Reflect.deleteProperty(dialogPrototype, 'showModal');
-    }
-    fireEvent.click(await screen.findByText(/来自 2 段对话/));
-    fireEvent.click(await screen.findByRole('button', { name: '填入偏好' }));
-    expect(screen.getByRole('textbox', { name: '讲解结构' })).toHaveValue('先看整体关系');
-    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: '保存' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    const saved = fetchMock.mock.calls.find(([url, init]) => url === '/api/learning-preferences' && init?.method === 'PUT');
-    expect(JSON.parse(String(saved?.[1]?.body)).structure).toBe('先看整体关系');
   });
 
   it('登录失败时显示后端错误信息', async () => {
@@ -379,131 +361,6 @@ describe('App（聊天式）', () => {
     expect(screen.getByRole('button', { name: '发送' })).toBeInTheDocument();
   });
 
-  it('把同一对话的正式学习交接引用传给规划并保存到路径卡', async () => {
-    const fetchMock = mockFetch([
-      ['GET', '/api/conversations/c1/messages', { items: [] }],
-      ['GET', '/api/conversations/c1', { currentSessionId: null }],
-      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '并发可见性' }], total: 1 }],
-      ['POST', '/api/conversations/c1/messages', { id: 'saved' }],
-      ['POST', '/api/conversations/respond/stream', () => new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode(
-            'event:done\ndata:{"action":"study","goal":"可见性","studyHandoffId":"h1"}\n\n'));
-          controller.close();
-        },
-      })],
-      ['POST', '/api/goals/propose', { goal: '可见性', plan: {
-        goal: '可见性', nodes: [{ name: '可见性', status: 'unknown', why: '本次目标' }],
-        edges: [], order: ['可见性'], rationale: '', studyHandoffId: 'h1',
-      } }],
-    ]);
-    render(<App initialSession />);
-    await screen.findByRole('heading', { name: '并发可见性' });
-    await waitFor(() => expect(screen.queryByText('正在恢复对话…')).toBeNull());
-    fireEvent.change(screen.getByRole('textbox', { name: '消息输入' }), { target: { value: '我想系统学可见性' } });
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByText(/为了学会「可见性」/)).toBeInTheDocument();
-    const proposal = fetchMock.mock.calls.find(([url]) => url === '/api/goals/propose');
-    expect(JSON.parse(String(proposal?.[1]?.body))).toEqual({
-      conversationId: 'c1', goal: '可见性', studyHandoffId: 'h1',
-    });
-    const saved = fetchMock.mock.calls.filter(([url, init]) => url === '/api/conversations/c1/messages' && init?.method === 'POST');
-    expect(JSON.parse(String(saved.at(-1)?.[1]?.body)).meta.plan.studyHandoffId).toBe('h1');
-  });
-
-  it('输入「我想学幂等」→ 建术语 → 开会话 → 展示 Agent 讲解', async () => {
-    const term = {
-      id: 't1',
-      status: 'unknown',
-      definition: null,
-      names: [{ display: '幂等', kind: 'canonical' }],
-    };
-    const session = {
-      sessionId: 's1',
-      targetTermId: 't1',
-      status: 'active',
-      currentTermId: 't1',
-      currentTermStatus: 'queued',
-    };
-    let teaching!: ReadableStreamDefaultController<Uint8Array>;
-    const stream = new ReadableStream<Uint8Array>({ start: (controller) => { teaching = controller; } });
-    const encoder = new TextEncoder();
-    const fetchMock = mockFetch([
-      ['POST', '/api/conversations/respond/stream', () => new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(encoder.encode('event:done\ndata:{"action":"study","goal":"幂等"}\n\n'));
-          controller.close();
-        },
-      })],
-      ['POST', '/api/goals/propose', {
-        goal: '幂等',
-        plan: {
-          goal: '幂等',
-          nodes: [
-            { name: '重试', status: 'unknown', why: '幂等用来兜住重试' },
-            { name: '幂等', status: 'unknown', why: '本次目标' },
-          ],
-          edges: [{ from: '重试', to: '幂等', type: 'prerequisite', why: '先懂重试' }],
-          order: ['重试', '幂等'],
-          rationale: '幂等是重试的前提',
-        },
-      }],
-      ['POST', '/api/goals/apply', {
-        goal: '幂等', goalTermId: 't1', createdNodes: 2, createdEdges: 1, order: ['重试', '幂等'],
-      }],
-      ['POST', '/api/sessions', session],
-      ['POST', '/api/terms/t1/teach/stream', stream],
-      ['GET', '/api/sessions/s1', session],
-      ['GET', '/api/terms/t1', { ...term, status: 'explained' }],
-    ]);
-
-    render(<App initialSession />);
-    fireEvent.change(screen.getByPlaceholderText(/直接提问/), {
-      target: { value: '我想学幂等' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-
-    // ① 先出路径卡，等你点头
-    expect(await screen.findByText(/为了学会「幂等」/)).toBeInTheDocument();
-    fireEvent.click(screen.getByText('查看路径图'));
-    expect(screen.getByRole('figure', { name: '学习路径关系图' })).toBeInTheDocument();
-    fireEvent.click(screen.getByText('关系说明'));
-    expect(screen.getByRole('list', { name: '节点关系说明' })).toHaveTextContent('重试 —[前置]→ 幂等先懂重试');
-
-    // ② 点头后才落库并开始讲解
-    fireEvent.click(screen.getByRole('button', { name: /就这样/ }));
-    expect(await screen.findByText('正在准备讲解…')).toBeInTheDocument();
-    await act(async () => {
-      teaching.enqueue(encoder.encode('event:delta\ndata:{"text":"这是一段未校验的讲解"}\n\n'));
-    });
-    expect(await screen.findByText('这是一段未校验的讲解')).toBeInTheDocument();
-    teaching.enqueue(encoder.encode('event:retry\ndata:{"attempt":1}\n\n'));
-    expect(await screen.findByText('正在校订，下面是上一稿预览')).toBeInTheDocument();
-    expect(screen.getByText('这是一段未校验的讲解')).toBeInTheDocument();
-    await act(async () => {
-      teaching.enqueue(encoder.encode('event:delta\ndata:{"text":"第二稿正文"}\n\n'));
-    });
-    expect(screen.queryByText('第二稿正文')).toBeNull();
-    teaching.enqueue(encoder.encode(SSE_TEACH_DONE));
-    teaching.close();
-
-    expect(await screen.findByRole('region', { name: '知识地图' })).toBeInTheDocument();
-    expect(screen.queryByText('这是一段未校验的讲解')).toBeNull();
-    expect(
-      await screen.findByText('幂等指同一请求重复执行对状态影响相同。', {}, { timeout: 4000 }),
-    ).toBeInTheDocument();
-    expect(screen.queryByText('正在调整讲解…')).toBeNull();
-    expect(screen.getByLabelText('查看最近模型用量')).toHaveTextContent('480 tok');
-    expect(screen.getByLabelText('查看最近模型用量')).not.toHaveAttribute('aria-description');
-    expect(screen.getByRole('region', { name: '知识地图' })).toBeInTheDocument();
-    expect(screen.getByRole('region', { name: '机制图' })).toHaveTextContent('重试时检查处理记录。');
-    expect(screen.queryByRole('button', { name: /追问/ })).toBeNull();
-    await waitFor(() =>
-      expect(screen.getByText(/本段引入新术语：进程/)).toBeInTheDocument(),
-    );
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/note-draft'))).toBe(false);
-  });
-
   it('没有学习节点时，现实问题和后续补充交给对话规划，不自动排课', async () => {
     let stream: ReadableStreamDefaultController<Uint8Array>;
     const fetchMock = mockFetch([
@@ -546,7 +403,7 @@ describe('App（聊天式）', () => {
     await waitFor(() => expect(liveTimer).toHaveTextContent(/^· 1 秒$/), { timeout: 2200 });
     await waitFor(() => expect(stream).toBeDefined());
     await act(async () => push('stage', 'planner'));
-    expect(await screen.findByText('梳理问题与学习目标')).toHaveAttribute('aria-current', 'step');
+    expect(await screen.findByText('梳理问题')).toHaveAttribute('aria-current', 'step');
     await act(async () => push('stage', 'profile_recall'));
     expect(await screen.findByText('查找相关记忆')).toHaveAttribute('aria-current', 'step');
     await act(async () => push('stage', 'node'));
@@ -599,95 +456,6 @@ describe('App（聊天式）', () => {
     await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) =>
       String(url).endsWith('/respond/stream'))).toHaveLength(2));
     await act(async () => finish());
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/goals/propose'))).toBe(false);
-  });
-
-  it('从加号开启单次规划，取消后不采用路径', async () => {
-    const fetchMock = mockFetch([
-      ['POST', '/api/goals/propose', {
-        goal: '幂等',
-        plan: { goal: '幂等', nodes: [{ name: '幂等', status: 'unknown', why: '目标' }], edges: [], order: ['幂等'], rationale: '' },
-      }],
-    ]);
-
-    render(<App initialSession />);
-    fireEvent.click(screen.getByRole('button', { name: '对话选项' }));
-    fireEvent.click(screen.getByRole('button', { name: '开启学习规划' }));
-    fireEvent.change(screen.getByPlaceholderText('输入想规划的学习主题'), {
-      target: { value: '幂等' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-
-    fireEvent.click(await screen.findByRole('button', { name: '先等等' }));
-
-    await waitFor(() => expect(screen.getByText('未采用。')).toBeInTheDocument());
-    // 只有一次 propose 调用，没有 apply
-    const calls = fetchMock.mock.calls.map((c) => String(c[0]));
-    expect(calls.some((u) => u.includes('/api/goals/apply'))).toBe(false);
-    expect(calls.some((u) => u.includes('/api/conversations/respond'))).toBe(false);
-    expect(screen.getByPlaceholderText(/直接提问/)).toBeInTheDocument();
-  });
-
-  it.each([true, false])('切回后恢复运行中的规划和持久化路径（手动=%s）', async (manual) => {
-    let submitted = false;
-    let completed = false;
-    let finishStream: () => void = () => { throw new Error('Stream missing'); };
-    const plan = {
-      goal: '可见性', nodes: [{ name: '可见性', status: 'unknown', why: '目标' }],
-      edges: [], order: ['可见性'], rationale: '',
-    };
-    const fetchMock = mockFetch([
-      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '可见性学习' }, { id: 'c2', title: '另一个话题' }] }],
-      ['GET', '/api/conversations/c1', { currentSessionId: null }],
-      ['GET', '/api/conversations/c2', { currentSessionId: null }],
-      ['GET', '/api/conversations/c2/messages', { items: [] }],
-      ['GET', '/api/conversations/c1/messages', () => ({
-        items: [
-          ...(submitted ? [{ id: 'm1', role: 'you', content: '可见性', meta: null }] : []),
-          ...(completed ? [{ id: 'p1', role: 'plan', content: '路径：可见性',
-            meta: JSON.stringify({ goal: '可见性', plan, state: 'pending', restorable: true }) }] : []),
-        ],
-        tasks: submitted ? { m1: completed ? { state: 'completed' }
-          : { state: 'running', stage: 'plan', elapsedMs: 5000 } } : {},
-      })],
-      ['POST', '/api/conversations/c1/messages', { id: 'm1' }],
-      ['POST', '/api/conversations/respond/stream', () => new ReadableStream<Uint8Array>({
-        start(controller) {
-          submitted = true;
-          controller.enqueue(new TextEncoder().encode('event: stage\ndata: "plan"\n\n'));
-          finishStream = () => {
-            completed = true;
-            const response = { action: 'plan', goal: '可见性', plan, messageId: 'p1' };
-            controller.enqueue(new TextEncoder().encode(`event: done\ndata: ${JSON.stringify(response)}\n\n`));
-            controller.close();
-          };
-        },
-      })],
-    ]);
-    render(<App initialSession />);
-    await screen.findByRole('heading', { name: '可见性学习' });
-    await waitFor(() => expect(screen.queryByText('正在恢复对话…')).toBeNull());
-    if (manual) {
-      fireEvent.click(screen.getByRole('button', { name: '对话选项' }));
-      fireEvent.click(screen.getByRole('button', { name: '开启学习规划' }));
-    }
-    fireEvent.change(screen.getByRole('textbox', { name: '消息输入' }), { target: { value: '可见性' } });
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    await screen.findByText('正在规划学习路径');
-    await waitFor(() => expect(submitted).toBe(true));
-    fireEvent.click(screen.getByRole('button', { name: '另一个话题' }));
-    await screen.findByText('今天想聊点什么？');
-    fireEvent.click(screen.getByRole('button', { name: '可见性学习' }));
-    expect(await screen.findByText('正在规划学习路径')).toBeInTheDocument();
-    expect(screen.getByRole('timer')).toHaveTextContent('5 秒');
-    finishStream();
-    expect(await screen.findByText(/为了学会「可见性」/, {}, { timeout: 4000 })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '先等等' })).toBeEnabled();
-    const streams = fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/respond/stream'));
-    expect(streams).toHaveLength(1);
-    const body = JSON.parse(String(streams[0][1]?.body));
-    expect(body.sourceMessageId).toBe('m1');
-    expect(body.planning ?? false).toBe(manual);
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/goals/propose'))).toBe(false);
   });
 
@@ -820,7 +588,7 @@ describe('App（聊天式）', () => {
     const recent = { ...candidate, id: 'm2', kind: 'recent', content: '最近在准备面试',
       state: 'confirmed', conversationId: null, evidence: null };
     const fetchMock = mockFetch([
-      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '学习对话测试' }] }],
+      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '对话导航测试' }] }],
       ['GET', '/api/conversations/c1/messages', { items: [] }],
       ['GET', '/api/conversations/c1', { currentSessionId: null }],
       ['GET', '/api/user-memory', { entries: [candidate, recent], notebookIds: [] }],
@@ -828,7 +596,7 @@ describe('App（聊天式）', () => {
       ['PUT', '/api/user-memory/m1', { entries: [{ ...candidate, state: 'confirmed' }, recent], notebookIds: [] }],
     ]);
     render(<App initialSession />);
-    await screen.findByRole('heading', { name: '学习对话测试' });
+    await screen.findByRole('heading', { name: '对话导航测试' });
     fireEvent.click(screen.getByRole('button', { name: '个人画像' }));
     expect(await screen.findByRole('heading', { name: '个人画像' })).toBeInTheDocument();
     expect(window.location.pathname).toBe('/profile');
@@ -852,7 +620,7 @@ describe('App（聊天式）', () => {
     const call = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/m1') && init?.method === 'PUT');
     expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ kind: 'interest', content: '喜欢做木工' });
     fireEvent.click(within(profile).getByRole('button', { name: '来源对话' }));
-    expect(await screen.findByRole('heading', { name: '学习对话测试' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '对话导航测试' })).toBeInTheDocument();
     expect(window.location.pathname).toBe('/chat/c1');
   });
 
@@ -860,7 +628,7 @@ describe('App（聊天式）', () => {
     const config = { available: true, configured: false, enabled: false, model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com' };
     const fetchMock = mockFetch([
       ['GET', '/api/auth/me', { username: 'learner' }],
-      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '学习对话测试' }] }],
+      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '对话导航测试' }] }],
       ['GET', '/api/conversations/c1/messages', { items: [] }],
       ['GET', '/api/conversations/c1', { currentSessionId: null }],
       ['GET', '/api/account/deepseek', config],
@@ -868,7 +636,7 @@ describe('App（聊天式）', () => {
       ['POST', '/api/account/deepseek/test', { ok: true }],
     ]);
     render(<App initialSession />);
-    await screen.findByRole('heading', { name: '学习对话测试' });
+    await screen.findByRole('heading', { name: '对话导航测试' });
     fireEvent.click(screen.getByRole('button', { name: '用户中心' }));
     const panel = within(await screen.findByRole('dialog', { name: '用户中心' }));
     const input = await panel.findByLabelText('API Key');
@@ -1460,7 +1228,7 @@ describe('App（聊天式）', () => {
     expect(JSON.parse(String(update?.[1]?.body))).not.toHaveProperty('mindMap');
   });
 
-  it('从笔记选区创建对话，刷新后继续确认并从讲解打开原笔记', async () => {
+  it('从笔记选区创建对话，刷新后从历史讲解打开原笔记', async () => {
     const excerpt = '线程是进程中的执行单元。';
     const note = {
       id: 'n1', title: '并发笔记', body: `<p>导言。</p><p>${excerpt}</p>`,
@@ -1472,8 +1240,6 @@ describe('App（聊天式）', () => {
         { id: 'c1', title: '学习：并发笔记', messageCount: 1 }], total: 2,
     };
     const noteSource = { noteId: 'n1', title: note.title, excerpt };
-    const session = { sessionId: 's1', targetTermId: 't1', status: 'active',
-      currentTermId: 't1', currentTermStatus: 'judging', pendingRecitationId: 'r1' };
     const handlers: Handler[] = [
       ['GET', '/api/conversations', conversations],
       ['POST', '/api/conversations', { id: 'c1', title: '学习：并发笔记' }],
@@ -1494,7 +1260,7 @@ describe('App（聊天式）', () => {
     selection?.removeAllRanges();
     selection?.addRange(range);
     fireEvent(document, new Event('selectionchange'));
-    const studySelection = screen.getByRole('button', { name: '学习选中内容' });
+    const studySelection = screen.getByRole('button', { name: '讨论选中内容' });
     expect(studySelection).toBeEnabled();
     fireEvent.click(studySelection);
     expect(await screen.findByRole('button', { name: '原笔记 · 并发笔记' })).toBeInTheDocument();
@@ -1514,31 +1280,21 @@ describe('App（聊天式）', () => {
           diagram: { knowledgeMap: '进程 → 线程', mechanismSteps: [{ id: 'step-1', text: '线程共享进程资源。' }],
             commentary: '线程与进程共享一部分资源。' } }),
       }] }],
-      ['GET', '/api/sessions/s1', session],
-      ['GET', '/api/terms/t1', { id: 't1', names: [{ display: '线程', kind: 'canonical' }] }],
-      ['POST', '/api/conversations/respond/stream', () => dialogueStream({ action: 'workflow', studyAction: 'confirm' })],
-      ['POST', '/api/terms/t1/confirm', { status: 'confirmed' }],
-      ['POST', '/api/sessions/s1/next', { completed: true }],
       ['GET', '/api/notes/n1', note],
     ]);
     render(<App initialSession />);
-    const confirm = await screen.findByRole('button', { name: /判定已通过/ });
+    await screen.findByText('已完成处理 · 2.6 秒');
     fireEvent.click(screen.getByText('已完成处理 · 2.6 秒'));
     expect(screen.getByText('用进程资源解释线程之间能共享什么。')).toBeVisible();
     expect(screen.getByText('理解问题与生成回答').nextElementSibling).toHaveTextContent('2.5 秒');
     expect(screen.queryByText('完整正文到达')).toBeNull();
     expect(screen.getByRole('region', { name: '机制图' })).toHaveTextContent('线程共享进程资源。');
-    expect(confirm).toBeEnabled();
-    fireEvent.click(confirm);
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByText(/已确认掌握/)).toBeInTheDocument();
-    expect(second.mock.calls.some(([, init]) =>
-      init?.body === JSON.stringify({ recitationId: 'r1' }))).toBe(true);
+    expect(second.mock.calls.some(([url]) => String(url).includes('/sessions/'))).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: note.title }));
     expect(await screen.findByText(excerpt)).toBeInTheDocument();
   });
 
-  it('刷新后可取消尚未处理的路径卡', async () => {
+  it('旧路径在刷新后只读展示', async () => {
     const fetchMock = mockFetch([
       ['GET', '/api/conversations', { items: [{ id: 'c1', title: '并发', messageCount: 1 }] }],
       ['GET', '/api/conversations/c1', { currentSessionId: null }],
@@ -1548,108 +1304,10 @@ describe('App（聊天式）', () => {
           goal: '线程', nodes: [{ name: '线程', status: 'unknown' }], edges: [], order: ['线程'],
         } }),
       }] }],
-      ['PATCH', '/api/conversations/c1/messages/m1/plan-state', null],
     ]);
     render(<App initialSession />);
-    fireEvent.click(await screen.findByRole('button', { name: '先等等' }));
-    expect(await screen.findByText('未采用。')).toBeInTheDocument();
-    expect(fetchMock.mock.calls.some(([url, init]) =>
-      String(url).endsWith('/m1/plan-state') && init?.method === 'PATCH')).toBe(true);
-  });
-
-  it('学习途中可以追问：答疑不改变进度', async () => {
-    let draftAttempts = 0;
-    const responses = [
-      { action: 'reply', answer: '实体是文本里能指代某样东西的片段。', meta: '已记录节点纠正 v1' },
-      { action: 'workflow', studyAction: 'recite' },
-      { action: 'reply', answer: '我还不确定你这轮想问什么。' },
-      { action: 'workflow', studyAction: 'note_current' },
-      { action: 'workflow', studyAction: 'note_current' },
-    ];
-    const session = {
-      sessionId: 's1', targetTermId: 't1', status: 'active',
-      currentTermId: 't1', currentTermStatus: 'explained',
-    };
-    const fetchMock = mockFetch([
-      ['GET', '/api/conversations', {
-        items: [{ id: 'c1', title: '实体识别', updatedAt: '', messageCount: 2 }], total: 1,
-      }],
-      ['GET', '/api/conversations/c1', {
-        id: 'c1', title: '实体识别', currentSessionId: 's1', lastRecitationId: null,
-      }],
-      ['GET', '/api/conversations/c1/messages', { items: [], total: 0 }],
-      ['GET', '/api/sessions/s1', session],
-      ['GET', '/api/terms/t1', {
-        id: 't1', status: 'explained', definition: null,
-        names: [{ display: '实体识别', kind: 'canonical' }],
-      }],
-      ['POST', '/api/conversations/respond/stream', () => dialogueStream({ ...responses.shift(), usage: [{
-        role: 'node', tokens_in: 100, tokens_out: 10,
-        context: { budget: 320000, system_tokens: 40, context_tokens: 30, history_tokens: 30 },
-      }] })],
-      ['POST', '/api/conversations/c1/messages', { id: 'saved-correction' }],
-      ['POST', '/api/terms/t1/self-confirm', { status: 'confirmed' }],
-      ['POST', '/api/terms/t1/restatement', { status: 'explained', missingElements: ['边界'] }],
-      ['POST', '/api/sessions/s1/next', { completed: true }],
-      ['POST', '/api/terms/t1/note-draft', () => {
-        draftAttempts += 1;
-        if (draftAttempts === 1) throw new TypeError('connection lost');
-        return { noteId: 'n1', title: '实体识别草稿', body: '整理已讲过的内容', concepts: [], relations: [],
-          usage: [{ role: 'note', tokens_in: 200, tokens_out: 40 }] };
-      }],
-    ]);
-
-    render(<App initialSession />);
-    // 等学习进度恢复完成（占位提示变成"复述"）
-    const box = await screen.findByPlaceholderText(/直接提问、复述/);
-
-    fireEvent.change(box, {
-      target: { value: '第1步我懂了，我卡的是第2步的边界' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-
-    expect(
-      await screen.findByText('实体是文本里能指代某样东西的片段。'),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/已记录节点纠正 v1/)).toBeInTheDocument();
-    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
-    expect(urls.some((u) => u.includes('/ask') || u.includes('/study-intent'))).toBe(false);
-    expect(urls.some((u) => u.includes('/restatement'))).toBe(false);
-    const askCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/respond/stream'));
-    expect(JSON.parse(String(askCall?.[1]?.body))).toMatchObject({
-      text: '第1步我懂了，我卡的是第2步的边界', sessionId: 's1',
-    });
-    fireEvent.change(box, { target: { value: '第一步标出候选片段，第二步判断这些片段的类型。' } });
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByText(/缺 边界/)).toBeInTheDocument();
-    fireEvent.change(box, { target: { value: '嗯……' } });
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByText(/我还不确定你这轮/)).toBeInTheDocument();
-    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/restatement'))).toHaveLength(1);
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/note-draft'))).toBe(false);
-
-    fireEvent.change(box, { target: { value: '可以，记入笔记吧' } });
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByText(/暂时没能获取笔记草稿/)).toBeInTheDocument();
-    const operationId = sessionStorage.getItem('notes-agent.draft-operation:c1:t1');
-    expect(operationId).toBeTruthy();
-    fireEvent.change(box, { target: { value: '可以，记入笔记吧' } });
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByText('笔记草稿：实体识别草稿')).toBeInTheDocument();
-    expect(screen.getByLabelText('查看最近模型用量')).toHaveTextContent('350 tok');
-    expect(screen.getByText('笔记草稿生成')).toBeInTheDocument();
-    const draftCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/note-draft'));
-    const noteIntents = fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/respond/stream')
-      && JSON.parse(String(init?.body)).text === '可以，记入笔记吧');
-    expect(noteIntents).toHaveLength(2);
-    expect(JSON.parse(String(noteIntents[0][1]?.body)).sessionId).toBe('s1');
-    expect(draftCalls.map(([, init]) => new Headers(init?.headers).get('Idempotency-Key')))
-      .toEqual([operationId, operationId]);
-    expect(sessionStorage.getItem('notes-agent.draft-operation:c1:t1')).toBeNull();
-    const selfConfirmButton = await screen.findByRole('button', { name: /我确实懂了/ });
-    await waitFor(() => expect(selfConfirmButton).toBeEnabled());
-    fireEvent.click(selfConfirmButton);
-    expect(await screen.findByText(/学习完成。想深入了解/)).toBeInTheDocument();
-    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/note-draft'))).toHaveLength(2);
+    expect(await screen.findByText('路径：线程')).toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: '先等等'})).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/plan-state'))).toBe(false);
   });
 });

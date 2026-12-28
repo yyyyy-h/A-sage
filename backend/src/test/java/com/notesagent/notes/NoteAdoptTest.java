@@ -116,12 +116,10 @@ class NoteAdoptTest {
                         .contentType(APPLICATION_JSON).content("{\"name\":\"%s\"}".formatted(name)))
                 .andExpect(status().isOk()).andReturn();
         String id = objectMapper.readTree(r.getResponse().getContentAsString()).get("id").asText();
-        mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
-                .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(id)));
-        mvc.perform(post("/api/terms/" + id + "/explain").header("Authorization", "Bearer " + token)
-                        .contentType(APPLICATION_JSON)
-                        .content("{\"text\":\"讲解原文\",\"newTerms\":[]}"))
-                .andExpect(status().isOk());
+        tenantJdbc.inTenant(ownerId, sql -> sql.update("""
+                insert into app.session_steps(id,owner_id,objective_term_id,seq,explanation_text)
+                values (?,?,?,1,?)
+                """, UUID.randomUUID(), ownerId, UUID.fromString(id), "讲解原文"));
         return id;
     }
 

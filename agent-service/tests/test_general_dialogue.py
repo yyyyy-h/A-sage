@@ -40,7 +40,7 @@ def test_general_dialogue_without_teaching_database(monkeypatch):
         data = client.post(url + "/stream", headers=headers, json=body)
         result = json.loads(data.text.splitlines()[-1])["result"]
         assert result["answer"] == "可以从短文开始。"
-        assert result["usage"][0]["prompt_version"] == "conversation-v8"
+        assert result["usage"][0]["prompt_version"] == "conversation-v17"
 
 
 def test_general_answer_needs_no_teaching_metadata():
@@ -57,3 +57,41 @@ def test_general_answer_needs_no_teaching_metadata():
     assert result.answer == "可以。"
     assert result.nodeContext is None
     assert result.action == "reply" and not result.newTerms and result.resumeEvidence is None
+
+
+def test_knowledge_scope_rejects_stale_memory_and_read_grants(monkeypatch):
+    from app import dialogue_api
+    from app.dialogue import DialogueRequest
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("private read attempted")
+
+    monkeypatch.setattr(dialogue_api.profile_graph, "related_evidence", forbidden)
+    monkeypatch.setattr(dialogue_api, "prepare_node_memory", forbidden)
+    monkeypatch.setattr(dialogue_api, "NoteReads", forbidden)
+    monkeypatch.setenv("STUDY_DATA_BASE_URL", "http://backend")
+
+    class Store:
+        def save_dialogue_trace(self, *args):
+            self.saved = True
+
+    class Model:
+        model = "fixture"
+
+        def complete(self, system, user):
+            context = json.loads(user)
+            assert "私人样本" not in json.dumps(context, ensure_ascii=False)
+            assert not context["can_search_notes"] and not context["can_search_context"]
+            assert context["recent"][-1]["text"] == "这轮对话的材料"
+            return Completion('{"answer":"索引便于检索。"}')
+
+    row = {"content": "私人样本"}
+    req = DialogueRequest(text="解释索引", general=True, memoryScope="CONVERSATION",
+                          userMemory=[row], situation=[row], recentStatus=[row], profilePool=[row],
+                          planningRules=["私人样本"], personalNotesAvailable=True,
+                          recent=[{"role": "you", "text": "这轮对话的材料"}])
+    store = Store()
+    result = dialogue_api.run_dialogue(req, uuid4(), store, model_provider=Model(),
+                                       capability="stale", context_capability="stale")
+    assert result.answer == "索引便于检索。"
+    assert store.saved

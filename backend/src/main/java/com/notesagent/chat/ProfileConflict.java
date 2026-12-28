@@ -57,14 +57,14 @@ final class ProfileConflict {
         record Prior(Claim claim, UserMemory.Entry entry) {}
         var claims = new HashMap<Subject,java.util.List<Prior>>();
         for (var row : rows) {
-            if (row.profileTopic() == null || !"confirmed".equals(row.state()) || "recent".equals(row.kind())) continue;
-            current.putIfAbsent(row.profileTopic(), row);
+            if (!stableTopic(row) || !"confirmed".equals(row.state())) continue;
+            current.merge(row.profileTopic(), row, (a, b) -> b.observedOn().isAfter(a.observedOn()) ? b : a);
             var claim = claim(row);
             if (claim != null) claims.computeIfAbsent(claim.subject(), unused -> new java.util.ArrayList<>()).add(new Prior(claim, row));
         }
         var pairs = new HashMap<UUID,UUID>();
         for (var row : rows) {
-            if (row.profileTopic() == null || !"candidate".equals(row.state()) || "recent".equals(row.kind())) continue;
+            if (!stableTopic(row) || !"candidate".equals(row.state())) continue;
             var prior = current.get(row.profileTopic());
             if (prior == null) {
                 var claim = claim(row);
@@ -79,6 +79,21 @@ final class ProfileConflict {
                             MemoryEquivalence.key(row.kind(), row.content()))) pairs.put(row.id(), prior.id());
         }
         return pairs;
+    }
+
+    // An older inference must not reopen a newer confirmed topic. Keep storage and review history intact.
+    static java.util.List<UserMemory.Entry> current(java.util.List<UserMemory.Entry> rows) {
+        var latest = new HashMap<String,java.time.LocalDate>();
+        for (var row : rows) {
+            if (stableTopic(row) && "confirmed".equals(row.state()))
+                latest.merge(row.profileTopic(), row.observedOn(), (a, b) -> a.isAfter(b) ? a : b);
+        }
+        return rows.stream().filter(row -> !stableTopic(row) || !"candidate".equals(row.state())
+                || !row.observedOn().isBefore(latest.getOrDefault(row.profileTopic(), row.observedOn()))).toList();
+    }
+
+    private static boolean stableTopic(UserMemory.Entry row) {
+        return row.profileTopic() != null && !row.profileTopic().isBlank() && !"recent".equals(row.kind());
     }
 
     private ProfileConflict() {}

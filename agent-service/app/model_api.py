@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .workspace_loop import run_workspace
+from .prompts import render_system
 from .context_budget import prepare_gateway_input
 from .provider import DeepSeekProvider, LlmUnavailable, call_model
 
@@ -78,6 +79,8 @@ class ModelRequest(BaseModel):
 @router.post("/complete", dependencies=[Depends(gateway_owner)])
 def complete(body: ModelRequest, request: Request):
     provider = request_provider(request)
+    if body.workspace:
+        body = body.model_copy(update={"system": render_system(body.system)})
 
     try:
         user, usage = prepare_gateway_input(body.system, body.user, workspace=body.workspace)
@@ -100,8 +103,10 @@ def complete(body: ModelRequest, request: Request):
 
     def run(events):
         if capability and body.workspace and usage is not None:
-            run_workspace(provider, body.system, json.loads(body.user), events, owner, capability)
-            return
+            context = json.loads(body.user)
+            if context.get("memoryScope") != "CONVERSATION":
+                run_workspace(provider, body.system, context, events, owner, capability)
+                return
         result = invoke(lambda text: events.put({"delta": text}))
         events.put({"result": result})
 

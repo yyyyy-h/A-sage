@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .contract import (DeclaredTerm, LearningIntent, LearningPreferences, MechanismStep, NodeCorrection, NodeUnderstanding, PreferenceSignal,
                        RecentTurn, ReturnPoint, TeachingTask)
 from .context_search import ContextSearch
+from .verification import Clarification, finish_after_reads, verification
 from .agent_loop import Finish, Read, run_loop
 from .harness import Harness, Invocation
 from .provider import LlmProvider
@@ -103,6 +104,7 @@ class DialogueRequest(BaseModel):
     userMemory: list[dict] = Field(default_factory=list, max_length=80)
     recentStatus: list[dict] = Field(default_factory=list, max_length=16)
     profileEvidence: list[list[dict]] = Field(default_factory=list, exclude=True)
+    memoryScope: Literal["CONVERSATION", "ON_DEMAND", "PERSONAL"] = "PERSONAL"
     personalNotesAvailable: bool = False
     firstLesson: FirstLesson | None = None
     libraryAttached: bool = False
@@ -225,8 +227,19 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
                "can_search_web": web_search is not None}
     if request.general:
         context.pop("local")
-    if request.general and context_search:
-        context["can_search_context"] = True
+        context["memoryScope"] = request.memoryScope
+        context["can_search_context"] = context_search is not None
+        if context_search is not None:
+            context["memory_lookup"] = {
+                "policy": "初始材料只是一小部分。用户询问本人习惯、经历、近期表现或评价自身行为时，"
+                          "判断具体执行情况时，若只有计划、习惯或相邻日期记录，先查 recent，按日期和事项核对实际结果。若缺依据，先调用对应检索，再回答。未查不能说没有记录。"
+                          "评价绝对化自我判断前，如尚无反例或适用条件，先查相反选择。"
+                          "知识问题不调用。已有足够信息或已检索过同一主题时直接答复。",
+                "sources": {"long_term": "本人画像和长期习惯", "recent": "近期状态和执行记录",
+                            "contrast": "本人选择、反例及适用条件"},
+                "format": {"searchContext": {"source": "long_term", "text": "行为习惯"}},
+            }
+        context["can_search_notes"] = note_search is not None
     if recalled:
         context["recalled"] = recalled
     if understanding:
@@ -238,6 +251,13 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
             context[key] = [{field: value for field, value in item.items()
                              if field not in {"messageId", "sourceVersion"}}
                             for item in items]
+    if request.general:
+        if request.localDate:
+            context["today"] = request.localDate.isoformat()
+            context["time_zone"] = request.timeZone
+        for key in ("user_memory", "recent_status"):
+            for index, item in enumerate(context.get(key, []), start=1):
+                item["observationId"] = f"{key}-{index}"
     if request.general and request.planningRules:
         context["planningRules"] = request.planningRules
     if request.general and request.situation:
@@ -293,6 +313,10 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
     def parse(raw, allow_lookup=False, allow_read=False):
         # Some providers emit real line breaks inside the Markdown answer string.
         payload = extract_json(raw, strict=False)
+        if request.general and isinstance(payload, dict) and "askUser" in payload:
+            if len(payload) != 1:
+                raise ValueError("Clarification must stand alone")
+            return ConversationReply(answer=Clarification.model_validate(payload["askUser"]).render())
         if isinstance(payload, dict) and "searchContext" in payload:
             if len(payload) != 1 or not context.get("can_search_context"):
                 raise ValueError("Context search unavailable")
@@ -401,6 +425,8 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
             results = context.setdefault("context_results", [])
             results.append({"query": reply.model_dump(), "status": info["status"], "records": rows})
             context["can_search_context"] = len(results) < 4
+            # The first-turn example must not compete with actual tool results.
+            context.pop("memory_lookup", None)
             context["can_search_web"] = False
             return
         if isinstance(reply, (LibrarySearch, LibraryRead)):
@@ -464,7 +490,7 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
 
     def decide(remaining):
         if request.general:
-            context["remaining_reads"] = remaining
+            verification(context, remaining)
         def parser(raw):
             return parse(raw, request.general or trace is None, context.get("can_read_notes", False))
 
@@ -477,8 +503,19 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
     def stop(reason):
         if not request.general:
             raise ValueError("Tool loop stopped: " + reason)
+        def finish(final):
+            def text_only(raw):
+                payload = extract_json(raw, strict=False)
+                if isinstance(payload, dict) and set(payload) == {"answer"}:
+                    return ConversationReply.model_validate(payload)
+                if isinstance(payload, dict) and set(payload) == {"askUser"}:
+                    return ConversationReply(answer=Clarification.model_validate(payload["askUser"]).render())
+                return ConversationReply(answer="现有资料不足以核实。你能补充一下当时的具体情况吗？")
+
+            return harness.invoke("node", version, final, text_only, memory_trace=memory_trace)
         message = {"timeout": "本轮检索超时", "limit": "已达到本轮检索上限", "duplicate": "已停止重复检索"}
-        return ConversationReply(answer=message[reason] + "。请缩小查询范围后再试。")
+        return finish_after_reads(context, reason, finish, lambda why: ConversationReply(
+            answer=message[why] + "。请缩小查询范围后再试。"))
 
     reply = run_loop(decide, stop, max_reads=8)
     references = [{"noteId": item.noteId, "title": item.source} for item in materials if item.noteId]

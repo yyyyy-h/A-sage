@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
@@ -40,11 +41,48 @@ def turn_tokens(turn: dict) -> int:
     return _count(_json(turn)) + 1
 
 
+def _date_priority(context: dict) -> dict:
+    """Label observation dates only. Never infer an event, cause or completion from a timestamp."""
+    fixed = dict(context)
+    today = context.get("today")
+    if not isinstance(today, str):
+        return fixed
+    try:
+        day = date.fromisoformat(today)
+    except ValueError:
+        return fixed
+    for key in ("recent_status", "recentStatus"):
+        rows = context.get(key)
+        if not isinstance(rows, list) or not rows:
+            continue
+        current, other = [], []
+        for row in rows:
+            if not isinstance(row, dict):
+                other.append(row)
+                continue
+            item = dict(row)
+            item.pop("recordDay", None)
+            try:
+                observed = date.fromisoformat(item.get("observedOn"))
+            except (ValueError, TypeError):
+                other.append(item)
+                continue
+            if observed == day:
+                item["recordDay"] = "today"
+                current.append(item)
+            else:
+                item["recordDay"] = "earlier" if observed < day else "later"
+                other.append(item)
+        # Preserve relative relevance within each group and keep IDs tied to source records.
+        fixed = {key: current + other, **{k: v for k, v in fixed.items() if k != key}}
+    return fixed
+
+
 def prepare_input(system: str, context: dict) -> tuple[str, dict]:
     """Keep authoritative inputs intact. Optional layers share unused history capacity."""
     key = "recentConversation" if "recentConversation" in context else "recent"
     history = context.get(key, [])
-    fixed = dict(context)
+    fixed = _date_priority(context)
     if key in fixed:
         fixed[key] = []
     limit = INPUT_BUDGET - _count(system) - 64

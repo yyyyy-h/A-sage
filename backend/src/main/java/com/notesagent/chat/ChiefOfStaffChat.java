@@ -190,17 +190,25 @@ public class ChiefOfStaffChat {
             return updated;
         }
 
-        progress.begin("读取授权资料", "查阅近期笔记、已确认画像、任务和未来两周的日程。");
-        var context = chief.context(owner, today, chief.authorizedNotes(owner), question);
+        progress.begin("读取授权资料", "根据当前请求选择需要的上下文。");
         var recent = db.readInTenant(owner, sql -> sql.query(
                 MEMORY + " order by created_at desc, id desc limit 40", turnRow, owner));
-        context.put("recentConversation", recent.reversed().stream().map(turn -> new Turn(turn.id(),
+        var selection = chief.chatSelection(question, recent.isEmpty() ? "" : recent.getFirst().question(),
+                planDay != null || updatePlan || applyPlan || suggestion != null, question.startsWith("【复盘回应 "));
+        var scope = selection.scope();
+        Map<String,Object> context = !scope.preload() ? new java.util.HashMap<>()
+                : chief.context(owner, today, chief.authorizedNotes(owner), selection);
+        context.put("today", today);
+        context.put("recentConversation", recent.stream().limit(scope.allowsReads() ? 40 : 2).toList().reversed().stream().map(turn -> new Turn(turn.id(),
                 turn.question(), turn.answer().substring(0, Math.min(6000, turn.answer().length())),
-                turn.suggestionTitle(), turn.createdAt(), List.of(), turn.proposal(), List.of(), false, false)).toList());
+                scope.preload() ? turn.suggestionTitle() : null, turn.createdAt(), List.of(),
+                scope.preload() ? turn.proposal() : null, List.of(), false, false)).toList());
         var now = plans.localNow(zone).withSecond(0).withNano(0);
-        chief.addPlanningMemory(context, owner, now.toLocalDate(), zone);
-        chief.addBrief(context, owner, now);
-        progress.begin("汇总本轮资料", ChiefOfStaff.contextSummary(context));
+        if (scope.preload()) {
+            chief.addPlanningMemory(context, owner, now.toLocalDate(), zone);
+            chief.addBrief(context, owner, now);
+            progress.begin("汇总本轮资料", ChiefOfStaff.contextSummary(context));
+        }
         UUID reviewId = question.startsWith("【复盘回应 ") && question.indexOf("】")==42
                 ? UUID.fromString(question.substring(6,42)) : null;
         String display = question;
@@ -228,7 +236,7 @@ public class ChiefOfStaffChat {
             context.put("discussedDay", planDay);
             snapshots.put(planDay, view);
             context.put("currentDayPlan", view);
-        } else {
+        } else if (scope.preload()) {
             for (var day : List.of(now.toLocalDate(), now.toLocalDate().plusDays(1))) {
                 snapshots.put(day, plans.get(owner, day, zone));
             }
@@ -242,14 +250,19 @@ public class ChiefOfStaffChat {
         var output = new ProposalStream(fragment -> emitter.send("delta", Map.of("text", fragment)),
                 () -> progress.begin("输出正文", ""));
         progress.begin("组织回复", "根据本轮要求判断是否需要查询或操作任务和日历。");
-        try (var lease = reads.open(owner, tools, java.time.ZoneId.of(zone == null ? "UTC" : zone))) {
-            lease.seed(context);
+        context.put("memoryScope", scope.name());
+        try (var lease = scope.allowsReads() ? reads.open(owner, tools, java.time.ZoneId.of(zone == null ? "UTC" : zone)) : null) {
+            if (lease != null) lease.seed(context);
             model.streamComplete(prompt, mapper.writeValueAsString(context), new LlmClient.ContextStream() {
-                @Override public String readCapability() { return lease.key.toString(); }
+                @Override public String readCapability() { return lease == null ? null : lease.key.toString(); }
                 @Override public void reading(String action) {
                     progress.begin(switch (action) {
                         case "taskList" -> "查询任务";
                         case "memory" -> "检索已确认记忆";
+                        case "long_term" -> "查阅长期画像";
+                        case "overview" -> "查阅已确认的个人概况";
+                        case "recent" -> "核对近期状态";
+                        case "contrast" -> "查找反例和例外";
                         case "history" -> "查找历史对话";
                         case "notes" -> "查找授权笔记";
                         default -> "查询日历";
@@ -275,6 +288,7 @@ public class ChiefOfStaffChat {
         if (output.hasPlan()) {
             progress.begin("核对日程", "检查日期和起止时间。");
             try {
+                if (!scope.allowsReads()) throw unavailable();
                 var candidate = output.parse(mapper);
                 if (candidate.tool() != null || candidate.tools() != null || candidate.createEvents() != null) {
                     var actions = candidate.tool() == null ? candidate.tools() : List.of(candidate.tool());

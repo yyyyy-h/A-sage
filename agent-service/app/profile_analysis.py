@@ -139,5 +139,5 @@ def analyze_dialogue(req: DialogueAnalysisRequest, provider: LlmProvider) -> Dia
         return DialogueAnalysisResult(memorySignals=accepted, diagnostics=AnalysisDiagnostics(
             proposed=len(proposals), accepted=len(accepted), rejected=sum(reasons.values()), reasons=dict(reasons)))
 
-    return Harness(provider).invoke(PROFILE_ANALYSIS_ROLE, "profile-analysis-dialogue-v1",
+    return Harness(provider).invoke(PROFILE_ANALYSIS_ROLE, "profile-analysis-dialogue-v2",
                                     req.model_dump(mode="json"), parse)

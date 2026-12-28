@@ -242,46 +242,6 @@ class TermModelTest {
     // ---------- 队列 ----------
 
     @Test
-    @DisplayName("队列是派生视图：入队=置为 queued，解释后自动离开队列")
-    void queueIsDerivedFromStatus() throws Exception {
-        String token = login(newUsername("q1"));
-        String first = createTerm(token, "先入队");
-        String second = createTerm(token, "后入队");
-
-        mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
-                        .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(first)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("queued"));
-        mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
-                        .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(second)))
-                .andExpect(status().isOk());
-
-        // 重复入队被拒
-        mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
-                        .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(first)))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("QUEUE_DUPLICATE"));
-
-        // 队列 = status='queued' 的术语，按创建时间
-        mvc.perform(get("/api/queue").header("Authorization", "Bearer " + token))
-                .andExpect(jsonPath("$.total").value(2))
-                .andExpect(jsonPath("$.items[0].termId").value(first))
-                .andExpect(jsonPath("$.items[1].termId").value(second));
-
-        // 解释后自动离开队列（不再需要显式出队）
-        mvc.perform(post("/api/terms/" + first + "/explain")
-                        .header("Authorization", "Bearer " + token)
-                        .contentType(APPLICATION_JSON)
-                        .content("{\"text\":\"讲一讲\",\"newTerms\":[]}"))
-                .andExpect(status().isOk());
-        mvc.perform(get("/api/queue").header("Authorization", "Bearer " + token))
-                .andExpect(jsonPath("$.total").value(1))
-                .andExpect(jsonPath("$.items[0].termId").value(second));
-    }
-
-// ---------- 隔离 ----------
-
-    @Test
     @DisplayName("术语同样受租户隔离：B 看不到 A 的术语，也不能拿 A 的术语建边")
     void termsAreIsolated() throws Exception {
         String alice = login(newUsername("isoA"));
@@ -311,35 +271,6 @@ class TermModelTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(id));
-    }
-
-    @Test
-    @DisplayName("引入繁体写法时复用同一个术语，并补成别名（不新建节点）")
-    void traditionalVariantReusesTerm() throws Exception {
-        String token = login(newUsername("sc2"));
-        String id = createTerm(token, "幂等");
-        mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
-                .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(id)));
-
-        String objective = createTerm(token, "目标_繁简");
-        mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
-                .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(objective)));
-
-        // 讲解里把「冪等」当新术语声明
-        mvc.perform(post("/api/terms/" + objective + "/explain")
-                        .header("Authorization", "Bearer " + token)
-                        .contentType(APPLICATION_JSON)
-                        .content("{\"text\":\"讲一讲\",\"newTerms\":[{\"name\":\"冪等\"}]}"))
-                .andExpect(status().isOk());
-
-        // 术语总数不变（幂等 + 目标 = 2），并且 幂等 名下多了「冪等」别名
-        mvc.perform(get("/api/terms").header("Authorization", "Bearer " + token))
-                .andExpect(jsonPath("$.total").value(2));
-        MvcResult r = mvc.perform(get("/api/terms/" + id)
-                        .header("Authorization", "Bearer " + token))
-                .andExpect(status().isOk()).andReturn();
-        assertThat(objectMapper.readTree(r.getResponse().getContentAsString())
-                .get("names").toString()).contains("冪等");
     }
 
     @Test

@@ -34,16 +34,9 @@ public class ConversationController {
             Map<String, Object> meta) {
     }
 
-    public record PlanStateRequest(UUID sessionId) {
-    }
-
-    public record StudyStateRequest(String sessionId, String recitationId) {
-    }
-
-    public record DialogueRequest(UUID conversationId, UUID sessionId, UUID sourceMessageId,
+    public record DialogueRequest(UUID conversationId, UUID sourceMessageId,
                                   @NotBlank @Size(max = 5000) String text,
-                                  @Size(max = 80) String timeZone, @jakarta.validation.Valid DialogueService.NodeModel nodeModel,
-                                  boolean planning) {
+                                  @Size(max = 80) String timeZone, @jakarta.validation.Valid DialogueService.NodeModel nodeModel) {
     }
 
     public record RenameRequest(@NotBlank @Size(max = 40) String title) {
@@ -62,17 +55,17 @@ public class ConversationController {
 
     @PostMapping("/respond")
     public Map<String, Object> respond(@jakarta.validation.Valid @RequestBody DialogueRequest request) {
-        return dialogue.respond(request.conversationId(), request.sessionId(), request.text(), request.timeZone(), request.nodeModel());
+        return dialogue.respond(request.conversationId(), request.text(), request.timeZone(), request.nodeModel());
     }
 
 
     @PostMapping(value = "/respond/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamDialogue(@jakarta.validation.Valid @RequestBody DialogueRequest request) {
         if (request.conversationId() != null && request.sourceMessageId() != null) {
-            return turns.stream(request.conversationId(), request.sourceMessageId(), request.sessionId(),
-                    request.timeZone(), request.nodeModel(), request.planning());
+            return turns.stream(request.conversationId(), request.sourceMessageId(),
+                    request.timeZone(), request.nodeModel());
         }
-        return dialogue.stream(request.conversationId(), request.sessionId(), request.text(), request.timeZone(), request.nodeModel());
+        return dialogue.stream(request.conversationId(), request.text(), request.timeZone(), request.nodeModel());
     }
 
     @GetMapping("/respond/traces/{requestId}")
@@ -91,27 +84,9 @@ public class ConversationController {
                 : conversations.create(request.title(), request.noteId(), request.excerpt());
     }
 
-    @PatchMapping("/{id}/messages/{messageId}/plan-state")
-    public ResponseEntity<Void> updatePlan(@PathVariable UUID id, @PathVariable UUID messageId,
-                                            @RequestBody PlanStateRequest request) {
-        UUID sessionId = request.sessionId();
-        conversations.updatePlan(id, messageId, sessionId);
-        return ResponseEntity.noContent().build();
-    }
-
     @GetMapping("/{id}")
     public Map<String, Object> detail(@PathVariable UUID id) {
         return conversations.detail(id);
-    }
-
-    @PatchMapping("/{id}/study-state")
-    public Map<String, Object> studyState(@PathVariable UUID id,
-                                          @RequestBody StudyStateRequest request) {
-        UUID sessionId = request.sessionId() == null || request.sessionId().isBlank()
-                ? null : UUID.fromString(request.sessionId());
-        UUID recitationId = request.recitationId() == null || request.recitationId().isBlank()
-                ? null : UUID.fromString(request.recitationId());
-        return conversations.updateStudyState(id, sessionId, recitationId);
     }
 
     @GetMapping("/{id}/messages")

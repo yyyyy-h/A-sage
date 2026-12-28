@@ -44,7 +44,7 @@ public class LibraryIndexWorker {
         var content = files.content(job.owner(), job.id(), false).orElse(null);
         if (content == null) return;
         try {
-            var parsed = client.post().uri("/internal/teaching/library/parse")
+            var parsed = client.post().uri("/internal/library/parse")
                     .header("X-Owner-Id", job.owner().toString())
                     .header("X-Library-File-Type", content.mime())
                     .contentType(MediaType.APPLICATION_OCTET_STREAM).body(content.bytes())

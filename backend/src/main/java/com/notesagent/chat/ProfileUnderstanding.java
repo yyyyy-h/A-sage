@@ -35,6 +35,34 @@ record ProfileUnderstanding(Level level, UUID basisId, boolean repeated, boolean
         return best;
     }
 
+    // Keep one question per topic. Never transfer reasons or exceptions between different claims.
+    static String topicGap(UserMemory.Entry row, List<UserMemory.Entry> stable, Set<UUID> pending) {
+        boolean disputed = pending.contains(row.id());
+        if (!"confirmed".equals(row.state()) || "recent".equals(row.kind())) return null;
+        if (row.profileTopic() == null || row.profileTopic().isBlank()) return gap(row, disputed);
+        var topic = stable.stream().filter(other -> "confirmed".equals(other.state())
+                && row.profileTopic().equals(other.profileTopic())).toList();
+        if (topic.size() <= 1) return gap(row, disputed);
+        var contested = topic.stream().filter(other -> pending.contains(other.id())).findFirst();
+        if (contested.isPresent()) return contested.get().id().equals(row.id()) ? "applicability" : null;
+        // A confirmed correction takes precedence over observations on the same topic.
+        var basis = topic.stream().max(Comparator
+                .comparing((UserMemory.Entry item) -> "user_confirmed".equals(item.knowledge()))
+                .thenComparing(UserMemory.Entry::observedOn).thenComparing(UserMemory.Entry::id)).orElseThrow();
+        return basis.id().equals(row.id()) ? gap(row, false) : null;
+    }
+
+    // A missing field is a possible gap, never a claim that the user has not answered.
+    static String gap(UserMemory.Entry row, boolean disputed) {
+        if (!"confirmed".equals(row.state()) || "recent".equals(row.kind())) return null;
+        if (disputed) return "applicability";
+        if (!"tendency".equals(row.kind())) return null;
+        var evidence = assess(List.of(row), false);
+        if (!evidence.repeated()) return "repeatability";
+        if (!evidence.reason()) return "reason";
+        return evidence.boundary() ? null : "boundary";
+    }
+
     private static boolean repeatedAcrossConversations(UserMemory.Entry row) {
         if (row.profileSources() == null) return false;
         // Quotes come from the visibility-checked join against the original user messages.

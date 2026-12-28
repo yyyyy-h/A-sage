@@ -15,13 +15,22 @@ public class ProfileRecall {
                 }
             });
 
-    public ProfileRecall(EmbeddingPort embeddings) { this.embeddings = embeddings; }
+    final MemoryPolicy policy;
+    public ProfileRecall(EmbeddingPort embeddings) {
+        this.embeddings = embeddings;
+        this.policy = new MemoryPolicy(embeddings);
+    }
 
     List<UserMemory.Entry> rank(UUID owner, String question, List<UserMemory.Entry> entries) {
+        return rank(owner, question, entries, null);
+    }
+
+    List<UserMemory.Entry> rank(UUID owner, String question, List<UserMemory.Entry> entries,
+                                EmbeddingPort.Result prepared) {
         if (entries.isEmpty() || question.isBlank()) return entries;
         if (embeddings.enabled()) {
             try {
-                var query = embeddings.embed(question);
+                var query = prepared != null ? prepared : embeddings.embed(question);
                 var missing = new ArrayList<Key>();
                 var scores = new HashMap<String, Double>();
                 for (String content : entries.stream().map(UserMemory.Entry::content).distinct().toList()) {
@@ -48,10 +57,37 @@ public class ProfileRecall {
         return lexical(question, entries);
     }
 
+    static List<UserMemory.Entry> compact(String question, List<UserMemory.Entry> entries) {
+        var terms = pairs(question);
+        // No semantic confidence: do not fill unused slots with unrelated records.
+        return lexical(question, entries.stream().filter(entry ->
+                !Collections.disjoint(terms, pairs(entry.content()))
+                || entry.profileTopic() != null && !Collections.disjoint(terms, pairs(entry.profileTopic())))
+                .toList());
+    }
+
     static List<UserMemory.Entry> lexical(String question, List<UserMemory.Entry> entries) {
         var words = pairs(question);
         return entries.stream().sorted(Comparator.comparingLong((UserMemory.Entry entry) ->
                 pairs(entry.content()).stream().filter(words::contains).count()).reversed()).toList();
+    }
+
+    // Keep only the closest day match ahead of other hits. Historical records
+    // remain available for comparison, including earlier plans and corrections.
+    static List<UserMemory.Entry> contextual(String question, java.time.LocalDate day,
+                                               List<UserMemory.Entry> ranked) {
+        if (day != null && (question.contains("今天") || question.contains("昨天"))) {
+            var target = question.contains("今天") ? day : day.minusDays(1);
+            // A day alone is not evidence that an unrelated older preference applies.
+            var match = ranked.stream().filter(e -> "confirmed".equals(e.state()) && "recent".equals(e.kind())
+                    && target.equals(e.observedOn())).findFirst();
+            if (match.isPresent() && ranked.getFirst() != match.get()) {
+                ranked = new ArrayList<>(ranked);
+                ranked.remove(match.get());
+                ranked.addFirst(match.get());
+            }
+        }
+        return ranked;
     }
 
     // Caller supplies only accessible records. Keep input recency order within each tier.
@@ -72,7 +108,7 @@ public class ProfileRecall {
         return hits.stream().sorted(Comparator.comparingInt(Hit::tier)).map(Hit::entry).toList();
     }
 
-    private static Set<String> pairs(String text) {
+    static Set<String> pairs(String text) {
         var pairs = new HashSet<String>();
         var lower = text.toLowerCase(Locale.ROOT);
         for (int i = 1; i < lower.length(); i++)
@@ -81,7 +117,7 @@ public class ProfileRecall {
         return pairs;
     }
 
-    private static double similarity(EmbeddingPort.Result query, EmbeddingPort.Result entry) {
+    static double similarity(EmbeddingPort.Result query, EmbeddingPort.Result entry) {
         var a = query.vector();
         var b = entry.vector();
         if (!query.model().equals(entry.model()) || a.length != b.length) throw new IllegalStateException();
