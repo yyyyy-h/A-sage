@@ -144,7 +144,7 @@ class LibrarySession:
             if len(response.content) > MAX_BYTES:
                 return {"status": "limit"}
             image = page_image(response.content, response.headers["Content-Type"].split(";")[0], query.page)
-            if self.selected_model == "deepseek-flash":
+            if self.selected_model == "deepseek-flash" or getattr(self.vision, "compatible", False):
                 self.images.append(image)
                 return {"status": "attached", "imageNumber": len(self.images)}
             flash = DeepSeekProvider(self.vision.api_key, "deepseek-flash", self.vision.base_url,

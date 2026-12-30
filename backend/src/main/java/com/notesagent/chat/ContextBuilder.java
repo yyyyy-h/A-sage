@@ -40,7 +40,35 @@ final class ContextBuilder {
     }
 
     record Snapshot(List<UserMemory.Entry> stable, List<UserMemory.Entry> recent, boolean hasConfirmedRecent,
-                    java.util.Set<java.util.UUID> pending, Map<java.util.UUID, String> comparisons) {
+                    java.util.Set<java.util.UUID> pending, Map<java.util.UUID, String> comparisons,
+                    Map<String, String> coverage) {
+        Snapshot markUncertain(java.util.Set<java.util.UUID> ids) {
+            if (ids.isEmpty()) return this;
+            var all = new java.util.HashSet<>(pending);
+            all.addAll(ids);
+            return new Snapshot(stable,recent,hasConfirmedRecent,java.util.Set.copyOf(all),comparisons,coverage);
+        }
+
+        Snapshot withCoverage(List<UserMemory.Entry> visible, Map<java.util.UUID, java.util.UUID> changes) {
+            var gaps = new LinkedHashMap<String,String>();
+            var disputed = pendingIds(visible, changes);
+            var confirmed = visible.stream().filter(r -> "confirmed".equals(r.state())
+                    && !"recent".equals(r.kind()) && !r.superseded() && !disputed.contains(r.id())).toList();
+            if (!confirmed.isEmpty()) {
+                for (var d : ProfileDimensions.Dimension.values()) {
+                    long topics = confirmed.stream().filter(d::matches)
+                            .map(r -> comparisonKey(r.profileTopic() == null ? r.content() : r.profileTopic()))
+                            .distinct().limit(2).count();
+                    if (topics < 2) gaps.put(d.name().toLowerCase(Locale.ROOT), topics == 0 ? "unknown" : "limited");
+                }
+            }
+            return new Snapshot(stable, recent, hasConfirmedRecent, pending, comparisons, Map.copyOf(gaps));
+        }
+
+        private void addCoverage(Map<String,Object> input) {
+            if (!coverage.isEmpty()) input.put("profileCoverage", coverage);
+        }
+
         private Map<String,Object> describe(UserMemory.Entry row, boolean graph) {
             var item = graph ? UserMemory.graphEntry(row) : UserMemory.agentContext(row);
             if (pending.contains(row.id())) item.put("needsCheck", true);
@@ -60,11 +88,13 @@ final class ContextBuilder {
         }
 
         void forDialogue(Map<String, Object> input) {
+            addCoverage(input);
             input.put("userMemory", observations());
             input.put("recentStatus", status());
         }
 
         void forChief(Map<String, Object> input) {
+            addCoverage(input);
             var profile = stable.stream().map(row -> describe(row, false)).toList();
             var statuses = status();
             for (int i = 0; i < profile.size(); i++) profile.get(i).put("observationId", "profile-" + (i + 1));
@@ -184,6 +214,6 @@ final class ContextBuilder {
             }
         }
         return new Snapshot(List.copyOf(stable), List.copyOf(recent), hasConfirmedRecent,
-                java.util.Set.copyOf(pending), Map.copyOf(comparisons));
+                java.util.Set.copyOf(pending), Map.copyOf(comparisons), Map.of());
     }
 }

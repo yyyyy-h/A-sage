@@ -35,13 +35,21 @@ def gateway_owner(
 def request_provider(request: Request) -> DeepSeekProvider:
     key = request.headers.get("x-account-deepseek-key")
     if not key:
-        raise HTTPException(403, "请在用户中心保存并启用自己的 DeepSeek API Key 后重试。")
+        raise HTTPException(403, "请在用户中心保存并启用自己的 API Key 后重试。")
     try:
         owner = UUID(request.headers.get("x-owner-id", ""))
     except ValueError:
         raise HTTPException(401, "对话网关身份无效") from None
     gateway_owner(request.headers.get("authorization"), owner)
     model = request.headers.get("x-account-deepseek-model")
+    endpoint = request.headers.get("x-account-base-url")
+    if endpoint and model:
+        effort = request.headers.get("x-account-effort")
+        if (endpoint in {"http://host.docker.internal:8317/v1", "http://127.0.0.1:8317/v1"}
+                and model == "gpt-6.3-astra" and effort == "light"):
+            effort = "low"  # Compatibility for the original CPA preset.
+        return DeepSeekProvider(key, model, endpoint, float(os.environ.get("LLM_TIMEOUT_SECONDS", "60")),
+                                compatible=True, reasoning_effort=effort)
     if model not in {"deepseek-flash", "deepseek-v4-pro"}:
         raise HTTPException(400, "账户模型配置无效")
     return DeepSeekProvider(key, model, "https://api.deepseek.com",
@@ -86,8 +94,7 @@ class ModelRequest(BaseModel):
 @router.post("/complete", dependencies=[Depends(gateway_owner)])
 def complete(body: ModelRequest, request: Request):
     provider = request_provider(request)
-    if body.workspace:
-        body = body.model_copy(update={"system": render_system(body.system)})
+    body = body.model_copy(update={"system": render_system(body.system)})
 
     try:
         user, usage = prepare_gateway_input(body.system, body.user, workspace=body.workspace)

@@ -102,6 +102,7 @@ class DialogueRequest(BaseModel):
     planningRules: list[Annotated[str, Field(max_length=180)]] = Field(default_factory=list, max_length=30)
     situation: list[dict] = Field(default_factory=list, max_length=8)
     profilePool: list[dict] = Field(default_factory=list)
+    profileCoverage: dict[str, str] = Field(default_factory=dict, max_length=7)
     userMemory: list[dict] = Field(default_factory=list, max_length=80)
     recentStatus: list[dict] = Field(default_factory=list, max_length=16)
     profileEvidence: list[list[dict]] = Field(default_factory=list, exclude=True)
@@ -229,6 +230,8 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
     if request.general:
         context.pop("local")
         context["memoryScope"] = request.memoryScope
+        if request.memoryScope == "PERSONAL" and request.profileCoverage:
+            context["profileCoverage"] = request.profileCoverage
         context["can_search_context"] = context_search is not None
         if context_search is not None:
             context["memory_lookup"] = {

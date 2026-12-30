@@ -1,3 +1,5 @@
+import { DimensionInsight } from './DimensionInsight';
+import { PortraitLetter } from './PortraitLetter';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ArrowDown, Moon, Pause, Play, RotateCcw, Sun, X } from 'lucide-react';
 import type { MemoryEntry, ProfileIndex } from '../api/client';
@@ -71,12 +73,16 @@ export default function ProfileGalaxy({index,entries,onLocate}:Props) {
     window.addEventListener('keydown',key);window.addEventListener('keyup',key);window.addEventListener('blur',clear);
     return ()=>{window.removeEventListener('keydown',key);window.removeEventListener('keyup',key);window.removeEventListener('blur',clear);};
   },[]);
+  useEffect(()=>{
+    if(selected!==-1 && root.current && root.current.clientWidth<=880)
+      root.current.querySelector('.pg-panel')?.scrollIntoView?.({block:'nearest'});
+  },[selected]);
   function release(){
     pointer.current=null;sky.current?.release();
   }
   const style=(i:number)=>({'--pg-tone':palette[i]} as CSSProperties);
   return <section ref={root} aria-label="七维认知图" className="profile-galaxy" data-dark={dark}
-    data-open={selected!==-1} data-compare={compare} tabIndex={-1}>
+    data-reading={!!section || selected===8} data-open={selected!==-1} data-compare={compare} tabIndex={-1}>
     <div className="pg-tools">
       <button aria-label="回正视角" title="回正视角" onClick={()=>{select(-1);sky.current?.reset();}}><RotateCcw/></button>
       <button aria-label={paused?'继续转动':'暂停转动'} onClick={()=>setPaused(!paused)}>{paused?<Play/>:<Pause/>}</button>
@@ -96,7 +102,7 @@ export default function ProfileGalaxy({index,entries,onLocate}:Props) {
         onPointerCancel={release} onLostPointerCapture={release}
         onPointerUp={e=>{if(!pointer.current?.moved&&e.target===e.currentTarget)select(-1);release();}}>
         <canvas aria-hidden="true"/>
-        <button className="pg-core" aria-label="返回全局" onClick={()=>select(-1)}><img src="/a-sage-icon.png?v=3" alt=""/></button>
+        <button className="pg-core" aria-label={selected===8?"返回全局":"我眼中的你"} onClick={()=>select(selected===8?-1:8)}><img src="/a-sage-icon.png?v=3" alt=""/></button>
         {data.map((d,i)=>{
           const focus=active===i;
           const angle=2*Math.PI*i/7;
@@ -118,9 +124,12 @@ export default function ProfileGalaxy({index,entries,onLocate}:Props) {
           </div>;
         })}
       </div>
-      {selected!==-1&&<aside className="pg-panel" key={selected} style={style(selected)} aria-label={section?.label??'如何读图'}>
+      {selected!==-1&&<aside className="pg-panel" key={selected} style={style(selected)} aria-label={selected===8?'我眼中的你':section?.label??'如何读图'}>
         <button className="pg-close" aria-label="关闭详情" onClick={()=>select(-1)}><X/></button>
-        {section?<><h2>{section.label}</h2>
+        {selected===8?<PortraitLetter entries={byId} onLocate={onLocate}/>:section?<><h2>{section.label}</h2>
+          {!topic && section.count>0 && <DimensionInsight dimension={section.key} entries={byId} onLocate={onLocate}/>}
+          <details className="pg-archive" open={!!topic}>
+          <summary>记忆与理解深度<small>{section.count} 条记忆</small></summary>
           <p>{section.count} 条记忆　·　{section.topics.length} 个主题{section.count>0&&'　·　理解深度 '+fmt(section.depth)+' / 4'}</p>
           {!section.count&&<p>这一维度还没有可归类的长期记忆。</p>}
           {section.topics.map(item=><details key={item.name} open={topic===item.name}>
@@ -132,7 +141,8 @@ export default function ProfileGalaxy({index,entries,onLocate}:Props) {
                 <small>{item.needsCheck.includes(id)?'待核对':entry.state==='candidate'?'待确认':'已确认'}　·　查看与纠正 ↘</small>
                 {entry.content}</button>;
             })}
-          </details>)}</>:<>
+          </details>)}</details>
+          {topic && <button className="pg-memory" onClick={()=>select(selected)}>回到维度理解 ↑</button>}</>:<>
           <h2>如何读图</h2>
           <p>星云越密，当前维度的长期记录越多，包含待确认线索。同一记录在同一维度只计一次，可以关联多个维度。外围星环仅作空间参照。</p>
           <p>理解越深，星点向外延伸得越远。四个圆点展示主题等级的平均值，从尚不了解、初步认识、发现规律、理解原因到理解边界，对应 0 至 4。它表示现有依据的深度，不能评价你的个人能力。</p>

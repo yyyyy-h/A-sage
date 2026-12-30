@@ -20,7 +20,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/account/deepseek")
 public class AccountModelController {
-    public record Input(@NotNull @Pattern(regexp = "deepseek-flash|deepseek-v4-pro") String model,
+    public record Input(@NotNull @Pattern(regexp = "[a-zA-Z0-9._:/+~-]{1,128}") String model,
+                        @Pattern(regexp = "https?://[a-zA-Z0-9.:/_~-]{1,240}") String baseUrl,
+                        @Pattern(regexp = "|none|minimal|light|low|medium|high|xhigh|max") String effort,
                         @NotNull Boolean enabled,
                         @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
                         @Pattern(regexp = "(?:[A-Za-z0-9._~-]{8,256})?") String apiKey) {
@@ -38,7 +40,7 @@ public class AccountModelController {
 
     @PutMapping
     public ResponseEntity<AccountModelKeys.Status> save(@RequestBody @Valid Input input) {
-        return noStore(keys.save(TenantContext.require(), input.model(), input.enabled(), input.apiKey()));
+        return noStore(keys.save(TenantContext.require(), input.model(), input.enabled(), input.apiKey(), input.baseUrl(), input.effort()));
     }
 
     @DeleteMapping
@@ -47,9 +49,9 @@ public class AccountModelController {
     }
 
     @PostMapping("/test")
-    public ResponseEntity<Map<String, Boolean>> test() {
-        keys.test(TenantContext.require());
-        return noStore(Map.of("ok", true));
+    public ResponseEntity<Map<String, Object>> test(@RequestBody(required=false) @Valid Input input) {
+        var models=keys.test(TenantContext.require(),input==null ? null : input.baseUrl(),input==null ? null : input.apiKey());
+        return noStore(Map.of("ok",true,"models",models));
     }
 
     private static <T> ResponseEntity<T> noStore(T body) {

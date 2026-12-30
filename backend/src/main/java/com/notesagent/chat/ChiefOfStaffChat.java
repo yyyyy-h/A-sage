@@ -78,6 +78,7 @@ public class ChiefOfStaffChat implements AgentRuns.Handler {
     private final Map<UUID, UUID> running = new ConcurrentHashMap<>();
 
     private final AgentRuns runs;
+    private final DialogueProfileJobs profileJobs;
 
     public record Recovery(boolean running, Turn turn) {}
 
@@ -87,9 +88,10 @@ public class ChiefOfStaffChat implements AgentRuns.Handler {
         return new Recovery(false, saved.isEmpty() ? null : saved.getFirst());
     }
 
-    public ChiefOfStaffChat(AgentRuns runs, WorkspaceReads reads, ChiefOfStaff chief, ChiefDayPlans plans, LibraryFiles library, TenantAwareJdbc db, ObjectProvider<LlmClient> models, ObjectMapper mapper)
+    public ChiefOfStaffChat(DialogueProfileJobs profileJobs, AgentRuns runs, WorkspaceReads reads, ChiefOfStaff chief, ChiefDayPlans plans, LibraryFiles library, TenantAwareJdbc db, ObjectProvider<LlmClient> models, ObjectMapper mapper)
             throws IOException {
         this.runs = runs;
+        this.profileJobs = profileJobs;
         this.reads = reads;
         this.chief = chief;
         this.plans = plans;
@@ -140,8 +142,14 @@ public class ChiefOfStaffChat implements AgentRuns.Handler {
             emitter.send("ready",Map.of());
             if (run.exhausted())
                 return interrupted(run, emitter);
-            return answer(owner,run.key().id(),req.text(),req.suggestion(),req.today(),req.planDay(),req.zone(),
+            var saved = answer(owner,run.key().id(),req.text(),req.suggestion(),req.today(),req.planDay(),req.zone(),
                     false,false,null,null,req.files(),emitter,run);
+            try {
+                profileJobs.enqueueChief(owner, saved.id(), req.today(), req.text());
+            } catch (RuntimeException failure) {
+                org.slf4j.LoggerFactory.getLogger(getClass()).warn("画像分析任务登记失败，错误类型 {}", failure.getClass().getSimpleName());
+            }
+            return saved;
         } catch (com.notesagent.agent.llm.LlmUnavailableException disconnected) {
             if (run.attempts() >= 3) return interrupted(run, emitter);
             release = false;

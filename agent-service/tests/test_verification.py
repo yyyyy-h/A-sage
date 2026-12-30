@@ -170,3 +170,15 @@ def test_unrelated_question_no_longer_disables_reflection():
                 "user_memory": [{"content": "晨间写作", "possibleGap": "boundary"}]}
         verification(data, 1)
         assert data["verification"]["inquiry"]["recentReplyIndices"] == [0]
+
+
+@pytest.mark.parametrize("chief", [True, False])
+def test_coverage_is_shared_and_scoped(chief):
+    from app.verification import _inquiry
+    ctx = {"profileCoverage": {"habits": "limited", "bad": "unknown"}, "memoryScope": "PERSONAL"}
+    inquiry = _inquiry(ctx, [], chief, None)
+    assert inquiry["coverage"] == {"行为与习惯": "limited"}
+    assert inquiry["limit"] == 1
+    assert _inquiry(ctx, [], chief, "timeout") is None
+    for scope in ("ON_DEMAND", "CONVERSATION"):
+        assert _inquiry({**ctx, "memoryScope": scope}, [], chief, None) is None

@@ -1,5 +1,6 @@
 import ChoiceMenu from './ChoiceMenu';
-import { useId, useRef, useState } from 'react';
+import { getAccountDeepSeek, type AccountDeepSeekStatus } from '../api/client';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { NodeModelSettings } from '../api/client';
 
@@ -32,6 +33,19 @@ export default function NodeModelPicker({ settings, onChange, disabled }: {
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const effortIndex = efforts.indexOf(settings.reasoningEffort);
+
+  const [route, setRoute] = useState<AccountDeepSeekStatus>();
+  useEffect(() => {
+    let current = true;
+    const changed = (event: Event) => { current = false; setRoute((event as CustomEvent<AccountDeepSeekStatus>).detail); };
+    window.addEventListener('account-route', changed);
+    void getAccountDeepSeek().then(value => { if (current) setRoute(value); }).catch(() => {});
+    return () => { current = false; window.removeEventListener('account-route', changed); };
+  }, []);
+  if (route?.enabled && route.baseUrl !== 'https://api.deepseek.com') {
+    const level = route.baseUrl === 'http://127.0.0.1:8317/v1' && route.model === 'gpt-6.3-astra' && route.effort === 'light' ? 'low' : route.effort;
+    return <span className="node-model-trigger"  title="在用户中心更改模型">{[route.model, level].filter(Boolean).join(' · ')}</span>;
+  }
 
   function update(change: Partial<NodeModelSettings>) {
     const next = { ...settings, ...change };

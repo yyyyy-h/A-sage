@@ -19,6 +19,9 @@ PROFILE_ANALYSIS_ROLE = "profile_analysis"
 
 
 def render_system(template: str) -> str:
+    dimensions = "{{profile-dimensions-v1}}"
+    if dimensions in template:
+        template = template.replace(dimensions, (PROMPT_DIR / "profile-dimensions-v1.md").read_text(encoding="utf-8").rstrip())
     marker = "{{personal-evidence-v1}}"
     if marker not in template:
         return template

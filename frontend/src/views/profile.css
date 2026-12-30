@@ -322,3 +322,18 @@ button.profile-settings-row {
 }
 .profile-review-pair > div + div { background: color-mix(in srgb, #d39945 12%, transparent); }
 .profile-review-pair p { margin: 5px 0 0; }
+
+.profile-history { padding-bottom: 18px; margin-bottom: 18px; border-bottom: 1px solid var(--border); font-size: 14px; }
+.profile-history p { margin: 6px 0; color: var(--muted); font-size: 13px; line-height: 1.65; }
+.profile-history progress { display: block; width: 100%; height: 5px; accent-color: #587bc4; }
+.profile-history button { margin-top: 10px; }
+
+.profile-comparison { margin: 16px 0; padding: 18px 20px; border: 1px solid var(--border); border-radius: 16px; }
+.profile-comparison > button:not(.ghost) {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: baseline; gap: 12px;
+  width: 100%; padding: 10px 0; color: inherit; text-align: left; background: transparent; border: 0;
+}
+.profile-comparison time { color: var(--muted); font-size: 12px; }
+.profile-comparison span { overflow-wrap: anywhere; min-width: 0; }
+.profile-comparison > button:hover span { text-decoration: underline; text-underline-offset: 4px; }
+.profile-comparison .ghost { margin-top: 8px; font-size: 13px; }

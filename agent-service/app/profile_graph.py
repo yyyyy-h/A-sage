@@ -91,7 +91,8 @@ async def _graph(provider: DeepSeekProvider | None, ingest: bool):
     # The cleanup path only reads and deletes Neo4j data. It receives no usable provider credentials.
     key = provider.api_key if ingest and provider is not None else "unused-cleanup-only"
     model = provider.model if provider is not None else "deepseek-flash"
-    async with AsyncOpenAI(api_key=key, base_url="https://api.deepseek.com/v1") as api, AsyncOpenAI(
+    endpoint = provider.base_url if provider and provider.compatible else "https://api.deepseek.com/v1"
+    async with AsyncOpenAI(api_key=key, base_url=endpoint) as api, AsyncOpenAI(
         api_key=os.environ["EMBEDDING_API_KEY"] if ingest else "unused-cleanup-only",
         base_url=_api_url("EMBEDDING_BASE_URL", "https://api.siliconflow.cn"),
     ) as embed_api:

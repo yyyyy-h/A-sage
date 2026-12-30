@@ -33,7 +33,7 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: DialogueStore | None,
         provider = model_provider if model_provider is not None else DeepSeekProvider.from_env()
         settings = req.nodeModel
         node_provider = None
-        if settings is not None:
+        if settings is not None and not getattr(provider, "compatible", False):
             node_provider = DeepSeekProvider(
                 provider.api_key, settings.model, provider.base_url, provider.timeout,
                 thinking=settings.thinking, temperature=settings.temperature, reasoning_effort=settings.reasoningEffort,

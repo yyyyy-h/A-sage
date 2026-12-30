@@ -176,15 +176,19 @@ export type AccountDeepSeekStatus = {
   available: boolean;
   configured: boolean;
   enabled: boolean;
-  model: NodeModelSettings['model'];
+  model: string;
   baseUrl: string;
+  effort?: string;
+  routes?: Array<{ baseUrl: string; model: string; effort: string }>;
 };
 const accountDeepSeekPath = '/api/account/deepseek';
 export const getAccountDeepSeek = () => api<AccountDeepSeekStatus>(accountDeepSeekPath);
-export const saveAccountDeepSeek = (config: { model: AccountDeepSeekStatus['model']; enabled: boolean; apiKey?: string }) =>
+export const saveAccountDeepSeek = (config: AccountRouteInput) =>
   api<AccountDeepSeekStatus>(accountDeepSeekPath, { method: 'PUT', body: JSON.stringify(config) });
 export const deleteAccountDeepSeek = () => api<AccountDeepSeekStatus>(accountDeepSeekPath, { method: 'DELETE' });
-export const testAccountDeepSeek = () => api<{ ok: boolean }>(accountDeepSeekPath + '/test', { method: 'POST' });
+type AccountRouteInput = { model: string; enabled: boolean; apiKey?: string; baseUrl?: string; effort?: string };
+export const testAccountDeepSeek = (config?: AccountRouteInput) =>
+  api<{ ok: boolean; models?: string[] }>(accountDeepSeekPath + '/test', { method: 'POST', body: JSON.stringify(config) });
 
 export type TeachingDiagram = {
   knowledgeMap: string;
@@ -475,12 +479,12 @@ export const listNotebooks = () =>
 export type MemoryKind = 'preference' | 'constraint' | 'interest' | 'tendency' | 'recent';
 export type MemoryInput = { previous?: string; previousContent?: string; expectedMessage?: string; kind: MemoryKind; content: string; observedOn: string; sourceNoteId: string | null };
 export type MemoryEntry = MemoryInput & {
-  knowledge?: 'user_confirmed' | 'note_observation' | 'dialogue_observation' | 'inference' | 'clue' | 'legacy';
+  knowledge?: 'user_confirmed' | 'note_observation' | 'dialogue_observation' | 'observed_pattern' | 'inference' | 'clue' | 'legacy';
   id: string; state: 'candidate' | 'confirmed'; sourceNoteTitle: string | null;
   sourceMessageId: string | null; conversationId: string | null; evidence: string | null;
   expiresOn?: string | null; automatic?: boolean; superseded?: boolean;
   profileTopic?: string | null;
-  profileSources?: { messageId: string; conversationId: string; createdAt: string; precedingReply?: string | null; quote: string }[] | null;
+  profileSources?: { messageId: string; conversationId: string | null; createdAt: string; precedingReply?: string | null; quote: string }[] | null;
 };
 export type ProfileTopic = {
   name: string; confirmed: string[]; pending: string[]; needsCheck: string[];
@@ -494,7 +498,25 @@ export type ProfileIndex = {
   dimensions: { key: string; label: string; topics: ProfileTopic[] }[];
   unclassified: string[];
 };
-export type UserMemorySettings = { profileIndex?: ProfileIndex; changes?: Record<string,string>; versions?: Record<string, { id: string; content: string; observedOn: string }[]>; entries: MemoryEntry[]; notebookIds: string[]; automaticNotebookIds?: string[] };
+export const reclassifyProfile = () =>
+  api<{ processed: number; classified: number }>('/api/user-memory/dimensions/reclassify', { method: 'POST' });
+
+export const reviewProfile = () => api<UserMemorySettings>('/api/user-memory/reflection', { method: 'POST' });
+export const enableProfileReview = (enabled: boolean) =>
+  api<UserMemorySettings>('/api/user-memory/reflection', { method: 'PUT', body: JSON.stringify({ enabled }) });
+export const dismissProfilePair = (id: string) =>
+  api<UserMemorySettings>(`/api/user-memory/reflection/${id}`, { method: 'DELETE' });
+
+export type UserMemorySettings = {
+  support?: Array<{ memoryId: string; approved: boolean; source: 'dialogue' | 'chief' | 'note' | 'event' | 'task' | 'reflection'; day: string; excerpt: string; episode: string }>;
+  reflection?: { enabled: boolean; checkedAt?: string | null; failed?: boolean };
+  comparisons?: { id: string; earlier: string; later: string; kind: 'change' | 'boundary' }[];
+   pendingDimensions?: number; profileIndex?: ProfileIndex; changes?: Record<string,string>; versions?: Record<string, { id: string; content: string; observedOn: string }[]>; entries: MemoryEntry[]; notebookIds: string[]; automaticNotebookIds?: string[] };
+export type ProfileHistory = { available: number; pending: number; processed: number; saved: number; failed: number };
+export const profileHistory = (start = false) =>
+  api<ProfileHistory>(`/api/user-memory/history?zone=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`,
+    { method: start ? 'POST' : 'GET' });
+
 export const getUserMemory = () => api<UserMemorySettings>('/api/user-memory');
 export const saveUserMemory = (value: MemoryInput, id?: string) =>
   api<UserMemorySettings>(id ? `/api/user-memory/${id}` : '/api/user-memory', {

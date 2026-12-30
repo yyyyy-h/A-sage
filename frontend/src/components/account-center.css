@@ -122,7 +122,11 @@ button.account-center-profile { flex-wrap: wrap; font-size: 12px; white-space: n
   font-size: 13px;
 }
 
-.account-model-form input[type='password'] {
+.account-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.account-presets button { background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 20px; padding: 6px 12px; font-size: 12px; overflow-wrap: anywhere; }
+.account-presets button[aria-pressed=true] { color: var(--accent); border-color: currentColor; background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.account-route-fields { display: grid; grid-template-columns: minmax(0,1fr) 110px; gap: 12px; }
+.account-model-form :is(input:not([type='checkbox']), select) {
   width: 100%;
   max-width: none;
   min-width: 0;
@@ -157,3 +161,9 @@ button.account-center-profile { flex-wrap: wrap; font-size: 12px; white-space: n
     border-bottom: 1px solid var(--border);
   }
 }
+
+.account-result { display:grid; gap:6px; border-radius:10px; padding:12px; font-size:13px; color:var(--text); background:color-mix(in srgb, var(--accent) 7%, var(--surface)); }
+.account-result[role=alert] { color:#be4747; background:color-mix(in srgb, #be4747 8%, var(--surface)); }
+.account-model-results { display:flex; flex-wrap:wrap; gap:6px; overflow:auto; max-height:144px; }
+.account-model-results button { font:inherit; border:1px solid var(--border); border-radius:8px; padding:5px 8px; background:var(--surface); color:inherit; overflow-wrap:anywhere; }
+.account-model-results button:is(:hover,[aria-pressed=true]) { color:var(--accent); border-color:currentColor; }

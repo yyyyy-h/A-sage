@@ -7,7 +7,7 @@ def select_profile(request, harness):
     scores = {}
     pool = request.profilePool
     provider = harness.provider
-    if isinstance(provider, DeepSeekProvider):
+    if isinstance(provider, DeepSeekProvider) and not provider.compatible:
         provider = DeepSeekProvider(provider.api_key, provider.model, provider.base_url, provider.timeout,
                                     thinking=False, temperature=0)
     for start in range(0, len(pool), 48):

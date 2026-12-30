@@ -1,6 +1,7 @@
 """Turn-local verification for both chat entry points. No additional personal data is stored."""
 import json
 from .agent_loop import advise
+from .memory_signal import DIMENSIONS
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -38,9 +39,18 @@ def _inquiry(context, history, chief, stopped):
     gaps = {row.get("possibleGap") for row in rows if isinstance(row, dict)
             and not row.get("preliminary") and isinstance(row.get("possibleGap"), str)}
     options = {key: meaning for key, meaning in GAPS.items() if key in gaps}
-    if not options:
+    raw = context.get("profileCoverage")
+    coverage = {}
+    if context.get("memoryScope") == "PERSONAL" and isinstance(raw, dict):
+        coverage = {label: raw[key] for key, label in DIMENSIONS.items()
+                    if raw.get(key) in ("unknown", "limited")}
+    if not options and not coverage:
         return None
     return {"possibleGap": options, "limit": 1,
+            **({"coverage": coverage,
+                "scope": "unknown 表示没有可用的稳定主题，limited 表示仅有一个。仅提示理解范围，不能据此推断用户。"
+                         "结合当下话题语义判断缺少哪项依据。优先使用现有资料；只有能改变当前建议时才问。"
+                         "不逐维盘问，不主动探询隐私，不展示覆盖统计。"} if coverage else {}),
             "recentReplyIndices": exchanges[-2:],
             "review": "按原对话语义检查最近两次回复和用户后续补充。只暂停已经问过、已回答或被略过的同一事项，换题不受影响。"
                       "用户纠正后撤回旧解释。实际结果、原因和例外分别核对，不用别的经历补全。",

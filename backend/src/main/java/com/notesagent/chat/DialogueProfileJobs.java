@@ -14,7 +14,7 @@ import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
-/** Tracks analysis independently of the response and ties each result to a saved learner message. */
+/** Tracks analysis independently of the response and ties each result to a saved user message. */
 @Repository
 public class DialogueProfileJobs {
     static final int MAX_ATTEMPTS = 5;
@@ -22,7 +22,7 @@ public class DialogueProfileJobs {
             "revision", "supporting_quote");
     private static final String SOURCE = """
             select conversation_id, content, created_at
-            from app.conversation_messages
+            from app.profile_messages
             where owner_id = ? and id = ? and role = 'you' and meta->>'sourceNoteId' is null
             """;
     record Job(UUID owner, UUID message, LocalDate observedOn, UUID lease, int attempts) {}
@@ -45,15 +45,89 @@ public class DialogueProfileJobs {
         this.mapper = mapper;
     }
 
+    public record History(int available, int pending, int processed, int saved, int failed) {}
+
+    private static final String ELIGIBLE = """
+            with eligible as (
+                select m.id, m.created_at, m.content as words, false as chief
+                from app.profile_messages m
+                where m.owner_id=? and m.role='you' and m.meta->>'sourceNoteId' is null
+                  and not exists (select 1 from app.dialogue_profile_jobs j where j.message_id=m.id)
+                  and not exists (select 1 from app.user_memory u where u.owner_id=m.owner_id
+                      and (u.source_message_id=m.id or m.id=any(u.supporting_messages)))
+                union all
+                select id, created_at, words, true from app.profile_history_chief where owner_id=?
+            )
+            select * from eligible where created_at < ? and char_length(btrim(words)) between 2 and 20000
+            """;
+
+    public History history(UUID owner, java.time.ZoneId zone, boolean start) {
+        var cutoff = Timestamp.from(LocalDate.now(zone).atStartOfDay(zone).toInstant());
+        return tenant.inTenant(owner, sql -> {
+            if (start) {
+                MemoryWriter.lockProfile(sql, owner);
+                sql.update("""
+                        update app.dialogue_profile_jobs set outcome='pending', failure_code=null, attempts=0,
+                            next_attempt=clock_timestamp(), finished_at=null, diagnostics='{}'
+                        where owner_id=? and historical and (outcome='failed'
+                            or (outcome='skipped' and failure_code='account_key_required'))
+                        """, owner);
+                sql.update("""
+                        insert into app.profile_message_ids(owner_id,chief_id,answer_length)
+                        select ?,id,char_length(words) from app.profile_history_chief
+                        where owner_id=? and created_at < ? and char_length(btrim(words)) between 2 and 20000
+                        on conflict(owner_id,chief_id) do nothing
+                        """,owner,owner,cutoff);
+                sql.update("""
+                        insert into app.dialogue_profile_jobs(message_id,owner_id,observed_on,historical,queued_at)
+                        select id,?,(created_at at time zone ?)::date,true,created_at from (
+                        """ + ELIGIBLE + """
+                        ) src where not chief order by created_at,id on conflict(message_id) do nothing
+                        """,owner,zone.getId(),owner,owner,cutoff);
+            }
+            return sql.queryForObject("""
+                    select (select count(*) from (
+                    """ + ELIGIBLE + """
+                    ) src), count(*) filter(where outcome='pending'), count(*) filter(where outcome<>'pending'),
+                    count(*) filter(where outcome='saved'),count(*) filter(where outcome='failed' or (outcome='skipped' and failure_code='account_key_required'))
+                    from app.dialogue_profile_jobs where owner_id=? and historical
+                    """,(r,i)->new History(r.getInt(1),r.getInt(2),r.getInt(3),r.getInt(4),r.getInt(5)),
+                    owner,owner,cutoff,owner);
+        });
+    }
+
     public void enqueue(UUID owner, UUID message, LocalDate observedOn) {
         if (message == null) return;
-        tenant.inTenant(owner, sql -> sql.update("""
+        tenant.inTenant(owner, sql -> enqueue(sql, owner, message, observedOn));
+    }
+
+    void enqueueChief(UUID owner, UUID turn, LocalDate observedOn, String text) {
+        // In review replies the saved display also contains the assistant's question.
+        boolean review = text.startsWith("【复盘回应 ") && text.indexOf("】") == 42;
+        String words = review ? text.substring(43) : text;
+        if (words.strip().length() < 2) return;
+        tenant.inTenant(owner, sql -> {
+            sql.update("""
+                    insert into app.profile_message_ids(owner_id,chief_id,answer_length)
+                    select owner_id,id,char_length(?) from app.chief_memory_evidence
+                    where owner_id=? and id=? and right(question,char_length(?))=?
+                      and ((? and review_evidence_id is not null) or (not ? and question=?))
+                    on conflict(owner_id,chief_id) do nothing
+                    """,words,owner,turn,words,words,review,review,words);
+            var ids = sql.queryForList("select id from app.profile_message_ids where owner_id=? and chief_id=?",
+                    UUID.class,owner,turn);
+            return ids.isEmpty() ? 0 : enqueue(sql,owner,ids.getFirst(),observedOn);
+        });
+    }
+
+    private static int enqueue(JdbcTemplate sql, UUID owner, UUID message, LocalDate observedOn) {
+        return sql.update("""
                 insert into app.dialogue_profile_jobs(message_id, owner_id, observed_on)
-                select id, owner_id, ? from app.conversation_messages
+                select id, owner_id, ? from app.profile_messages
                 where owner_id = ? and id = ? and role = 'you' and meta->>'sourceNoteId' is null
                     and char_length(btrim(content)) >= 2
                 on conflict (message_id) do nothing
-                """, observedOn, owner, message));
+                """, observedOn, owner, message);
     }
 
     Optional<Job> claim() {
@@ -66,8 +140,8 @@ public class DialogueProfileJobs {
     Optional<Input> read(Job job) {
         return tenant.readInTenant(job.owner(), sql -> source(sql, job, false).map(anchor -> {
             var recent = sql.query("""
-                    select id, role, left(content, 2000) as excerpt from app.conversation_messages
-                    where owner_id = ? and conversation_id = ? and role in ('you', 'agent')
+                    select id, role, left(content, 2000) as excerpt from app.profile_messages
+                    where owner_id = ? and conversation_id is not distinct from ? and role in ('you', 'agent')
                         and (created_at, id) < (?, ?) and meta->>'sourceNoteId' is null
                         and btrim(content) <> ''
                     order by created_at desc, id desc limit 12
@@ -105,9 +179,37 @@ public class DialogueProfileJobs {
                 finish(sql, job, "skipped", "source_changed", "{}");
                 return null;
             }
+            boolean history = Boolean.TRUE.equals(sql.queryForObject(
+                    "select historical from app.dialogue_profile_jobs where owner_id=? and message_id=?",
+                    Boolean.class,job.owner(),job.message()));
+            var decisions=safe.putArray("decisions");
+            String status=result.path("reviewStatus").asText();
+            safe.put("reviewStatus",Set.of("completed","failed","not_needed").contains(status)?status:"unknown");
             int applied = 0;
-            for (JsonNode signal : signals) {
-                applied += writer.recordSignal(job.owner(), job.message(), input.text(), job.observedOn(), signal);
+            var reviewed = new java.util.HashSet<Integer>();
+            if (result.path("stableIndices").isArray()) {
+                for (var index : result.path("stableIndices")) if (index.isInt()) reviewed.add(index.intValue());
+            }
+            for (int i = 0; i < signals.size(); i++) {
+                var signal = signals.get(i);
+                if (history) {
+                    if ("recent".equals(signal.path("kind").asText()) || signal.hasNonNull("revises")) {
+                        decisions.addObject().put("outcome","skipped").put("reason",
+                                signal.hasNonNull("revises")?"historical_revision":"historical_recent");
+                        continue;
+                    }
+                    // Historical instructions cannot authorize a present-day confirmation.
+                    if (signal.isObject()) signal = ((com.fasterxml.jackson.databind.node.ObjectNode)signal).deepCopy().put("explicit",false);
+                }
+                boolean stable = reviewed.contains(i);
+                for (var item : signal.path("inference").path("supporting")) {
+                    stable &= input.profileSources().stream().anyMatch(src ->
+                            src.get("id").equals(item.path("messageId").asText())
+                            && src.get("text").contains(item.path("quote").asText()));
+                }
+                var decision=writer.decide(job.owner(), job.message(), input.text(), job.observedOn(), signal, stable);
+                decisions.addObject().put("outcome",decision.outcome()).put("reason",decision.reason());
+                applied += decision.applied();
             }
             safe.put("applied", applied);
             String outcome = applied > 0 ? "saved" : proposed == 0 ? "empty" : accepted == 0 ? "filtered" : "unapplied";
@@ -135,7 +237,17 @@ public class DialogueProfileJobs {
     }
 
     private static Optional<Source> source(JdbcTemplate sql, Job job, boolean lock) {
-        return sql.query(SOURCE + (lock ? " for share" : ""), (row, index) -> new Source(
+        if (lock) {
+            sql.queryForList("""
+                    select id from app.conversation_messages where owner_id=? and id=? for share
+                    """, UUID.class,job.owner(),job.message());
+            sql.queryForList("""
+                    select t.id from app.chief_of_staff_turns t join app.profile_message_ids p
+                      on p.owner_id=t.owner_id and p.chief_id=t.id
+                    where p.owner_id=? and p.id=? for share of t
+                    """, UUID.class,job.owner(),job.message());
+        }
+        return sql.query(SOURCE, (row, index) -> new Source(
                         row.getObject("conversation_id", UUID.class), row.getString("content"),
                         row.getTimestamp("created_at").toInstant()), job.owner(), job.message())
                 .stream().findFirst();

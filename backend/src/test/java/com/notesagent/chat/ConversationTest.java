@@ -88,6 +88,275 @@ class ConversationTest {
     @Autowired
     private com.notesagent.notes.NoteDraftOperations draftOperations;
     @Test
+    void independentExperiencesSupportBothChatsUntilRevoked(@org.springframework.beans.factory.annotation.Autowired
+            org.springframework.jdbc.core.JdbcTemplate jdbc) throws Exception {
+        var owner=UUID.randomUUID();
+        var conversation=UUID.fromString(createConversation(login(owner)));
+        var message=UUID.randomUUID();
+        var day=LocalDate.now(ZoneOffset.UTC);
+        conversations.appendMessage(owner,conversation,message,"you","我会在晚上把推迟的任务做完",null);
+        var signal=objectMapper.readTree("""
+                {"kind":"preference","evidence":"晚上把推迟的任务做完","content":"晚上补完推迟的任务"}
+                """);
+        assertThat(writer.decide(owner,message,"我会在晚上把推迟的任务做完",day,signal,false).outcome()).isEqualTo("inserted");
+        assertThat(writer.decide(owner,message,"我会在晚上把推迟的任务做完",day,signal,false).reason()).isEqualTo("duplicate");
+        var task=UUID.randomUUID();
+        var event=UUID.randomUUID();
+        tenantJdbc.inTenant(owner,sql->{
+            sql.update("insert into app.workspace_tasks(id,owner_id,title,status) values(?,?,'练习','todo')",task,owner);
+            sql.update("""
+                    insert into app.workspace_events(id,owner_id,task_id,title,starts_at,ends_at,all_day,outcome)
+                    values (?,?,?,'中午练习',current_date-4,current_date-3,false,'postponed'),
+                           (?, ?,null,'晚上补写报告',current_date-2,current_date-1,false,'done')
+                    """,UUID.randomUUID(),owner,task,event,owner);
+            return sql.update("update app.workspace_tasks set status='done' where id=?",task);
+        });
+        var models=new org.springframework.beans.factory.support.StaticListableBeanFactory();
+        var split=new java.util.concurrent.atomic.AtomicBoolean(true);
+        models.addBean("model",(com.notesagent.agent.llm.LlmClient)(system,input)->{
+            try {
+                var data=objectMapper.readTree(input);
+                if (data.has("proposed")) return new com.notesagent.agent.llm.LlmClient.Completion(
+                        "{\"approved\":[0]}",1,1,"test");
+                var bySource=new java.util.HashMap<String,Integer>();
+                for (var x:data.path("experiences")) bySource.putIfAbsent(x.path("source").asText(),x.path("index").asInt());
+                assertThat(data.path("candidates").get(0).path("index").asInt(-1)).isZero();
+                var same=bySource.get("task");
+                var records=data.path("experiences");
+                var postponed=java.util.stream.IntStream.range(0,records.size())
+                        .filter(i->records.get(i).path("detail").asText().contains("postponed")).findFirst().orElseThrow();
+                assertThat(records.get(same).path("episode")).isEqualTo(records.get(postponed).path("episode"));
+                var groups=split.get()? "["+postponed+"],["+same+"]":"["+postponed+","+same+"]";
+                return new com.notesagent.agent.llm.LlmClient.Completion("""
+                        {"pairs":[],"patterns":[{"candidate":0,"episodes":[[%d],%s,[%d]]}]}
+                        """.formatted(bySource.get("dialogue"),groups,bySource.get("event")),1,1,"test");
+            } catch (java.io.IOException error) { throw new IllegalArgumentException(error); }
+        });
+        var service=new ProfileReflection(tenantJdbc,userMemory,
+                models.getBeanProvider(com.notesagent.agent.llm.LlmClient.class),objectMapper,jdbc);
+        service.review(owner);
+        assertThat(userMemory.confirmed(owner)).isEmpty();
+        split.set(false);
+        service.review(owner);
+        assertThat(userMemory.confirmed(owner)).extracting(UserMemory.Entry::knowledge).containsExactly("observed_pattern");
+        assertThat(objectMapper.valueToTree(userMemory.settings(owner)).path("support")).hasSize(4);
+        for (var audience:java.util.List.of(ContextBuilder.Audience.DIALOGUE,ContextBuilder.Audience.CHIEF))
+            assertThat(userMemory.snapshot(owner,day,audience,"晚上",ContextBuilder.Task.OVERVIEW).stable()).hasSize(1);
+        split.set(true);
+        service.review(owner);
+        assertThat(userMemory.confirmed(owner)).isEmpty();
+        split.set(false);
+        service.review(owner);
+        assertThat(userMemory.confirmed(owner)).hasSize(1);
+        tenantJdbc.inTenant(owner,sql->sql.update("update app.workspace_events set outcome=null where id=?",event));
+        assertThat(userMemory.confirmed(owner)).isEmpty();
+        for (var audience:java.util.List.of(ContextBuilder.Audience.DIALOGUE,ContextBuilder.Audience.CHIEF))
+            assertThat(userMemory.snapshot(owner,day,audience,"晚上",ContextBuilder.Task.OVERVIEW).stable()).isEmpty();
+    }
+
+    @Test
+    void reflectionReviewsVisibleFactsWithoutChangingThem(@org.springframework.beans.factory.annotation.Autowired
+            org.springframework.jdbc.core.JdbcTemplate jdbc) throws Exception {
+        UUID owner=UUID.randomUUID(), other=UUID.randomUUID();
+        login(owner);
+        login(other);
+        var day = LocalDate.now(ZoneOffset.UTC);
+        userMemory.save(owner,null,"preference","平时喜欢独自写作",day.minusDays(30),null);
+        userMemory.save(owner,null,"preference","赶稿时更喜欢两人一起写",day,null);
+        userMemory.save(owner,null,"recent","临时有事",day,null);
+        userMemory.save(other,null,"interest","喜欢绘画",day,null);
+        var models = new org.springframework.beans.factory.support.StaticListableBeanFactory();
+        var calls=new AtomicInteger();
+        models.addBean("model",(com.notesagent.agent.llm.LlmClient)(system,input) -> {
+            calls.incrementAndGet();
+            assertThat(input).contains("\"index\":0","\"index\":1").doesNotContain("\"index\":2").contains("独自写作","赶稿").doesNotContain("临时有事","绘画");
+            assertThat(com.notesagent.tenant.TenantContext.require()).isEqualTo(owner);
+            return new com.notesagent.agent.llm.LlmClient.Completion("""
+                    {"pairs":[{"earlier":1,"later":0,"kind":"boundary"}]}
+                    """,1,1,"test");
+        });
+        var service = new ProfileReflection(tenantJdbc,userMemory,
+                models.getBeanProvider(com.notesagent.agent.llm.LlmClient.class),objectMapper,jdbc);
+        var original=userMemory.confirmed(owner);
+        service.enable(owner,true);
+        service.poll();
+        assertThat(calls.get()).isOne();
+        var comparisons=objectMapper.valueToTree(userMemory.settings(owner)).path("comparisons");
+        assertThat(comparisons).hasSize(1);
+        assertThat(comparisons.get(0).path("kind").asText()).isEqualTo("boundary");
+        for (var audience : java.util.List.of(ContextBuilder.Audience.DIALOGUE,ContextBuilder.Audience.CHIEF)) {
+            var snapshot=userMemory.snapshot(owner,day,audience,"写作",ContextBuilder.Task.OVERVIEW);
+            var input=new java.util.HashMap<String,Object>();
+            if (audience==ContextBuilder.Audience.DIALOGUE) snapshot.forDialogue(input);
+            else snapshot.forChief(input);
+            var entries=objectMapper.valueToTree(input.get(audience==ContextBuilder.Audience.DIALOGUE
+                    ? "userMemory" : "confirmedProfile"));
+            assertThat(entries).hasSize(2);
+            entries.forEach(entry -> assertThat(entry.path("needsCheck").asBoolean()).isTrue());
+        }
+        assertThat(userMemory.settings(other).get("comparisons")).isEqualTo(java.util.List.of());
+        tenantJdbc.inTenant(owner,sql->sql.update("update app.profile_reflection set due=now() where owner_id=?",owner));
+        service.poll();
+        assertThat(calls.get()).isOne();
+        service.dismiss(owner,UUID.fromString(comparisons.get(0).path("id").asText()));
+        service.review(owner);
+        assertThat(userMemory.settings(owner).get("comparisons")).isEqualTo(java.util.List.of());
+        assertThat(userMemory.confirmed(owner)).isEqualTo(original);
+        assertThat(userMemory.snapshot(owner,day,ContextBuilder.Audience.CHIEF,"写作",ContextBuilder.Task.OVERVIEW)
+                .pending()).isEmpty();
+        var later=UUID.fromString(comparisons.get(0).path("later").asText());
+        userMemory.save(owner,later,"preference","赶稿时更喜欢两人一起写初稿",day,null);
+        service.review(owner);
+        assertThat(objectMapper.valueToTree(userMemory.settings(owner)).path("comparisons")).hasSize(1);
+        userMemory.save(owner,later,"preference","赶稿时更喜欢两人一起写第二稿",day,null);
+        assertThat(userMemory.settings(owner).get("comparisons")).isEqualTo(java.util.List.of());
+        service.enable(owner,false);
+    }
+
+    @Test
+    void reclassifyOnlyVisibleUnlabelledLongTermMemory() throws Exception {
+        UUID owner=UUID.randomUUID(), other=UUID.randomUUID();
+        login(owner);
+        login(other);
+        var day = LocalDate.now();
+        userMemory.save(owner,null,"preference","向同事核对后选择方案",day,null);
+        userMemory.save(owner,null,"recent","这几天想休息",day,null);
+        userMemory.save(other,null,"interest","喜欢绘画",day,null);
+        var rows = userMemory.unlabelled(owner);
+        assertThat(rows).hasSize(1);
+        var models = new org.springframework.beans.factory.support.StaticListableBeanFactory();
+        var reply = new AtomicReference<>("[{\"index\":0,\"dimensions\":[\"invalid\"]}]");
+        models.addBean("model",(com.notesagent.agent.llm.LlmClient)(system,input) -> {
+            assertThat(input).contains("核对").doesNotContain("绘画","休息",owner.toString());
+            return new com.notesagent.agent.llm.LlmClient.Completion(reply.get(),1,1,"test");
+        });
+        var service = new ProfileRelabel(userMemory,models.getBeanProvider(com.notesagent.agent.llm.LlmClient.class),objectMapper);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.run(owner))
+                .isInstanceOf(com.notesagent.api.ApiException.class);
+        reply.set("[{\"index\":0,\"dimensions\":[\"decisions\"]}]");
+        assertThat(service.run(owner)).isEqualTo(new ProfileRelabel.Batch(1,1));
+        assertThat(service.run(owner).processed()).isZero();
+        assertThat(userMemory.unlabelled(other)).hasSize(1);
+        var entry=userMemory.confirmed(owner).stream().filter(e->e.id().equals(rows.getFirst().id())).findFirst().orElseThrow();
+        assertThat(ProfileDimensions.Dimension.DECISIONS.matches(entry)).isTrue();
+        assertThat(ProfileDimensions.Dimension.RELATIONSHIPS.matches(entry)).isFalse();
+        assertThat(entry.knowledge()).isEqualTo("user_confirmed");
+        var stale=userMemory.unlabelled(other);
+        userMemory.save(other,stale.getFirst().id(),"interest","喜欢看电影",day,null);
+        assertThat(userMemory.labelVisible(other,stale,java.util.List.of(objectMapper.readTree("[]")))).isZero();
+    }
+
+    @Test
+    void historyCombinesBothSourcesOnceAndPreservesDates() throws Exception {
+        UUID owner = UUID.randomUUID(), other = UUID.randomUUID();
+        UUID conversation = UUID.fromString(createConversation(login(owner)));
+        login(other);
+        UUID message = UUID.randomUUID();
+        conversations.appendMessage(owner,conversation,message,"you","以前喜欢长跑",null);
+        conversations.appendMessage(owner,conversation,UUID.randomUUID(),"agent","助手内容",null);
+        tenantJdbc.inTenant(owner,sql -> {
+            sql.update("update app.conversation_messages set created_at=now()-interval '3 days' where owner_id=?",owner);
+            return sql.update("""
+                    insert into app.chief_of_staff_turns(owner_id,id,question,answer,created_at)
+                    values (?,gen_random_uuid(),'周末通常去游泳','回复',now()-interval '2 days')
+                    """,owner);
+        });
+        assertThat(profileJobs.history(other,ZoneOffset.UTC,false).available()).isZero();
+        assertThat(profileJobs.history(owner,ZoneOffset.UTC,false).available()).isEqualTo(2);
+        assertThat(profileJobs.history(owner,ZoneOffset.UTC,true).pending()).isEqualTo(2);
+        assertThat(profileJobs.history(owner,ZoneOffset.UTC,true).available()).isZero();
+        var job = tenantJdbc.inTenant(owner,sql -> sql.queryForObject("""
+                update app.dialogue_profile_jobs set lease_id=gen_random_uuid(),lease_until=now()+interval '1 minute'
+                where owner_id=? and message_id=? returning observed_on,lease_id
+                """,(r,i)->new DialogueProfileJobs.Job(owner,message,r.getObject(1,LocalDate.class),
+                    r.getObject(2,UUID.class),1),owner,message));
+        assertThat(job.observedOn()).isEqualTo(LocalDate.now(ZoneOffset.UTC).minusDays(3));
+        profileJobs.complete(job,profileJobs.read(job).orElseThrow(),objectMapper.readTree("""
+                {"memorySignals":[{"kind":"recent","basis":"self_statement","content":"近期跑步","evidence":"喜欢长跑"},
+                {"kind":"interest","explicit":true,"content":"喜欢长跑","evidence":"喜欢长跑"}],
+                "diagnostics":{"proposed":2,"accepted":2,"rejected":0,"reasons":{}}}
+                """));
+        assertThat(userMemory.confirmed(owner)).isEmpty();
+        assertThat(profileJobs.history(owner,ZoneOffset.UTC,false).saved()).isOne();
+        String trace=tenantJdbc.inTenant(owner,sql->sql.queryForObject(
+                "select diagnostics::text from app.dialogue_profile_jobs where message_id=?",String.class,message));
+        assertThat(trace).contains("historical_recent","inserted").doesNotContain("长跑");
+        tenantJdbc.inTenant(owner,sql -> sql.update("""
+                update app.dialogue_profile_jobs set outcome='failed' where owner_id=? and outcome='pending'
+                """,owner));
+        assertThat(profileJobs.history(owner,ZoneOffset.UTC,false).failed()).isOne();
+        assertThat(profileJobs.history(owner,ZoneOffset.UTC,true).pending()).isOne();
+        assertThat(profileJobs.history(owner,ZoneOffset.UTC,false).saved()).isOne();
+    }
+
+    @Test
+    void reviewedPatternNeedsIndependentSourcesAcrossTime() throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID conversation = UUID.fromString(createConversation(login(owner)));
+        UUID first = UUID.randomUUID(), second = UUID.randomUUID(), turn = UUID.randomUUID();
+        conversations.appendMessage(owner, conversation, first, "you", "设计首页先打样", null);
+        conversations.appendMessage(owner, conversation, second, "you", "设计侧栏先做原型", null);
+        var day = LocalDate.now(ZoneOffset.UTC);
+        String words = "设计日历先画草图";
+        tenantJdbc.inTenant(owner,sql -> sql.update("""
+                insert into app.chief_of_staff_turns(owner_id,id,question,answer,created_at)
+                values (?,?,?,'ok',now()+interval '2 days')
+                """,owner,turn,words));
+        profileJobs.enqueueChief(owner,turn,day,words);
+        var job = tenantJdbc.inTenant(owner,sql -> sql.queryForObject("""
+                update app.dialogue_profile_jobs set lease_id=gen_random_uuid(),lease_until=now()+interval '1 minute'
+                where owner_id=? returning message_id,lease_id
+                """,(rs,i)->new DialogueProfileJobs.Job(owner,rs.getObject(1,UUID.class),day,rs.getObject(2,UUID.class),1),owner));
+        var input = profileJobs.read(job).orElseThrow();
+        assertThat(input.profileSources()).hasSize(2);
+        profileJobs.complete(job,input,objectMapper.readTree("""
+                {"memorySignals":[{"kind":"tendency","basis":"contextual_pattern","content":"设计时先打样",
+                "evidence":"先画草图","inference":{"topic":"设计习惯","supporting":[
+                {"messageId":"%s","quote":"先打样"},{"messageId":"%s","quote":"先做原型"}]}}],
+                "stableIndices":[0],"diagnostics":{"proposed":1,"accepted":1,"rejected":0,"reasons":{}}}
+                """.formatted(first,second)));
+        assertThat(userMemory.confirmed(owner)).extracting(UserMemory.Entry::knowledge).containsExactly("observed_pattern");
+    }
+
+    @Test
+    void chiefProfileUsesOnlySavedUserWordsAndSharedQueue() throws Exception {
+        var owner = UUID.randomUUID();
+        var other = UUID.randomUUID();
+        login(owner);
+        login(other);
+        var day = LocalDate.now(ZoneOffset.UTC);
+        var turn = UUID.randomUUID();
+        String words = "以后请记住我喜欢先做原型";
+        tenantJdbc.inTenant(owner,sql -> sql.update("""
+                insert into app.chief_of_staff_turns(owner_id,id,question,answer) values (?,?,?,?)
+                """,owner,turn,words,"这是助手生成的文字"));
+        profileJobs.enqueueChief(other,turn,day,words);
+        profileJobs.enqueueChief(owner,turn,day,words);
+        profileJobs.enqueueChief(owner,turn,day,words);
+        var job = tenantJdbc.inTenant(owner,sql -> sql.queryForObject("""
+                update app.dialogue_profile_jobs set lease_id=gen_random_uuid(),lease_until=now()+interval '1 minute'
+                where owner_id=? returning message_id,lease_id
+                """,(rs,i)->new DialogueProfileJobs.Job(owner,rs.getObject(1,UUID.class),day,rs.getObject(2,UUID.class),1),owner));
+        assertThat(job.message()).isNotEqualTo(turn);
+        var input = profileJobs.read(job).orElseThrow();
+        assertThat(input.text()).isEqualTo(words);
+        profileJobs.complete(job,input,objectMapper.readTree("""
+            {"memorySignals":[{"kind":"preference","content":"喜欢先做原型","evidence":"喜欢先做原型","explicit":true,"dimensions":["decisions"]},
+            {"kind":"interest","content":"不应保存","evidence":"助手生成的文字","explicit":true}],
+            "diagnostics":{"proposed":2,"accepted":2,"rejected":0,"reasons":{}}}
+            """));
+        assertThat(userMemory.confirmed(owner)).extracting(UserMemory.Entry::content).containsExactly("喜欢先做原型");
+        var entry = userMemory.confirmed(owner).getFirst();
+        assertThat(ProfileDimensions.Dimension.DECISIONS.matches(entry)).isTrue();
+        var snapshot = ContextBuilder.build(ContextBuilder.Audience.CHIEF,day,java.util.List.of(entry))
+                .withCoverage(java.util.List.of(entry),java.util.Map.of());
+        assertThat(snapshot.coverage()).containsEntry("decisions","limited").containsEntry("goals","unknown");
+        assertThat(userMemory.confirmed(other)).isEmpty();
+        tenantJdbc.inTenant(owner,sql -> sql.update("delete from app.chief_of_staff_turns where owner_id=?",owner));
+        assertThat(userMemory.confirmed(owner)).isEmpty();
+    }
+
+    @Test
     void graphReadsBothKindsInOneSnapshotWithSeparateLimits() throws Exception {
         UUID owner = UUID.randomUUID();
         login(owner);
@@ -419,6 +688,10 @@ class ConversationTest {
 
     @Test
     void dialogueReplyFinishesWhileProfileAnalysisIsStillRunning() throws Exception {
+        // This test container shares the global queue with other tests, including chief chat.
+        for (var prior = profileJobs.claim(); prior.isPresent(); prior = profileJobs.claim()) {
+            // Hold existing leases until this isolated worker finishes.
+        }
         UUID owner = UUID.randomUUID();
         String token = login(owner);
         UUID conversation = UUID.fromString(createConversation(token));

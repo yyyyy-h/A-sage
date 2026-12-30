@@ -97,3 +97,40 @@ def test_verified_self_statement_wins_without_promoting_a_clue():
     assert len(result.memorySignals) == 1
     assert result.memorySignals[0].basis == "self_statement"
     assert result.memorySignals[0].evidence == request.text
+
+
+@pytest.mark.parametrize("approval,expected", [([0], [0]), ([], []), ([True], []), ([1], [])])
+def test_pattern_review(approval, expected):
+    history = [{"id": str(uuid4()), "text": text} for text in ("周一先打样", "周二先做原型")]
+    req = DialogueAnalysisRequest(text="今天先画草图", sourceMessageId=str(uuid4()), profileSources=history)
+
+    class Model:
+        model = "test"
+
+        def complete(self, system, user):
+            if "candidates" in json.loads(user):
+                return Completion(json.dumps({"stable": approval}))
+            return Completion(json.dumps({"memorySignals": [{
+                "kind": "tendency", "basis": "contextual_pattern", "content": "设计时先打样",
+                "evidence": req.text, "inference": {"topic": "设计习惯", "supporting": [
+                    {"messageId": h["id"], "quote": h["text"]} for h in history]}}]}))
+
+    result = analyze_dialogue(req, Model())
+    assert len(result.memorySignals) == 1
+    assert result.stableIndices == expected
+    assert result.reviewStatus == ("completed" if not approval or type(approval[0]) is int and approval == [0] else "failed")
+
+
+@pytest.mark.parametrize("keys,expected", [
+    (["decisions", "relationships"], ["decisions", "relationships"]),
+    (["communication", "communication"], ["communication"]),
+    (["goals", "unknown"], []),
+    (["habits", "decisions", "goals"], []),
+    ([], []),
+])
+def test_semantic_dimensions_do_not_invalidate_evidence(keys, expected):
+    from app.profile_analysis import MemorySignal
+    from app.note_memory import Signal
+    fields = dict(kind="preference", content="喜欢直接说明", evidence="直接说明", dimensions=keys)
+    assert MemorySignal(**fields, basis="self_statement").dimensions == expected
+    assert Signal(**fields, topic="表达", observedOn="2026-12-30").dimensions == expected

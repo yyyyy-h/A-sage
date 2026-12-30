@@ -7,6 +7,9 @@ import {
 } from '../api/client';
 import './account-center.css';
 
+const deepseek = 'https://api.deepseek.com';
+const cpa = 'http://127.0.0.1:8317/v1';
+
 export default function AccountCenter({ username, onClose, onProfile }: {
   username: string;
   onClose: () => void;
@@ -15,6 +18,11 @@ export default function AccountCenter({ username, onClose, onProfile }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const [config, setConfig] = useState<AccountDeepSeekStatus>();
   const [model, setModel] = useState<AccountDeepSeekStatus['model']>('deepseek-flash');
+  const [address, setAddress] = useState(deepseek);
+  const [effort, setEffort] = useState('');
+  const [tested, setTested] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [models, setModels] = useState<string[]>([]);
   const [enabled, setEnabled] = useState(false);
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
@@ -22,8 +30,17 @@ export default function AccountCenter({ username, onClose, onProfile }: {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
+  const feedback = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (notice || error) feedback.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [notice, error]);
+
   function reset(value: AccountDeepSeekStatus) {
     setConfig(value);
+    setAddress(value.baseUrl);
+    setEffort(value.effort ?? '');
+    setModels([]);
+    window.dispatchEvent(new CustomEvent('account-route', { detail: value }));
     setModel(value.model);
     setEnabled(value.enabled);
     setKey('');
@@ -48,6 +65,7 @@ export default function AccountCenter({ username, onClose, onProfile }: {
   async function run(action: () => Promise<unknown>, message: string) {
     if (busy) return;
     setBusy(true);
+    setTested(false);
     setError('');
     setNotice('');
     try {
@@ -60,7 +78,26 @@ export default function AccountCenter({ username, onClose, onProfile }: {
     }
   }
 
-  const dirty = !!config && (model !== config.model || enabled !== config.enabled || !!key.trim());
+  const url = address.trim().replace(/\/+$/, '');
+  const custom = url !== deepseek;
+  const astra = url === cpa && model.trim() === 'gpt-6.3-astra';
+  const levels = astra ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['none', 'minimal', 'light', 'low', 'medium', 'high', 'xhigh', 'max'];
+  const effective = levels.includes(effort) ? effort : (astra && effort === 'light' ? 'low' : '');
+  const saved = config?.routes?.find(r => r.baseUrl === url) ?? (config?.configured && config.baseUrl === url ? config : undefined);
+  function switchTo(next: string) {
+    const route = config?.routes?.find(r => r.baseUrl === next) ?? (config?.baseUrl === next ? config : undefined);
+    setAddress(next);
+    setKey('');
+    setModel(route?.model ?? (next === deepseek ? 'deepseek-flash' : ''));
+    setEffort(route?.effort ?? (next === cpa ? 'low' : ''));
+    setModels([]);
+    setDeleting(false);
+    setNotice('');
+    setError('');
+  }
+  const payload = { model: model.trim(), enabled, apiKey: key.trim() || undefined, ...(custom ? { baseUrl: url, effort: effective } : {}) };
+  const ready = !!url && (!!saved || !!key.trim());
+  const dirty = !!config && (url !== config.baseUrl || effort !== (config.effort ?? '') || model !== config.model || enabled !== config.enabled || !!key.trim());
   return (
     <dialog className="account-center" ref={dialog} aria-labelledby="account-center-title"
       onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
@@ -84,44 +121,87 @@ export default function AccountCenter({ username, onClose, onProfile }: {
         <section className="account-center-model" aria-labelledby="account-model-title">
           <header className="account-model-header">
             <span className="account-model-icon"><KeyRound size={19} aria-hidden="true" /></span>
-            <div><h3 id="account-model-title">自带 DeepSeek 密钥</h3>
+            <div><h3 id="account-model-title">模型服务</h3>
               <span>{config?.enabled ? '已启用自带密钥' : '使用 Agent 前需启用个人密钥'}</span>
             </div>
           </header>
-          {error && <p className="account-feedback" role="alert">{error}</p>}
-          {notice && <p className="account-feedback" role="status">{notice}</p>}
+          {!config && error && <p className="account-feedback" role="alert">{error}</p>}
+
           {!config && !error && <p className="account-feedback" role="status">正在读取模型设置…</p>}
           {config && (
             <form className="account-model-form" onSubmit={(event) => {
               event.preventDefault();
-              void run(async () => reset(await saveAccountDeepSeek({ model, enabled, apiKey: key.trim() || undefined })), '设置已保存。');
+              void run(async () => reset(await saveAccountDeepSeek(payload)), '设置已保存。');
             }}>
               {!config.available && <p className="account-feedback">服务器尚未启用自带密钥。</p>}
-              <p className="account-model-address">服务地址 <code>{config.baseUrl}</code></p>
+              <div className="account-presets" role="group" aria-label="服务预设">
+                {[[deepseek, 'DeepSeek'], [cpa, '本地 CPA'], ['https://api.openai.com/v1', 'OpenAI'], ...((config.routes ?? [])
+                  .filter(r => ![deepseek, cpa, 'https://api.openai.com/v1'].includes(r.baseUrl)).map(r => [r.baseUrl, r.baseUrl]))]
+                  .map(([endpoint, label]) => <button type="button" key={endpoint} disabled={busy}
+                    aria-pressed={url === endpoint} onClick={() => switchTo(endpoint)}>{label}</button>)}
+              </div>
+              <label>服务地址
+                <input type="url" required value={address} disabled={busy} spellCheck={false}
+                  placeholder="https://example.com/v1" onChange={e => switchTo(e.target.value)} />
+              </label>
+              {custom ? <div className="account-route-fields">
+                <label>模型 ID
+                  <input type="text" list="account-model-list" value={model} required maxLength={128}
+                    placeholder="测试连接后选择或手动输入" disabled={busy} onChange={e => setModel(e.target.value)} />
+                  <datalist id="account-model-list">{models.map(id => <option key={id} value={id} />)}</datalist>
+                </label>
+                <label>思考强度
+                  <select value={effective} disabled={busy} onChange={e => setEffort(e.target.value)}>
+                    <option value="">服务默认</option>
+                    {levels.map(v => <option key={v}>{v}</option>)}
+                  </select>
+                </label>
+              </div> :
               <div className="account-model-choice">默认模型
                 <ChoiceMenu label="默认模型" value={model} disabled={busy || !config.available} onChange={setModel}
                   options={[{ value: 'deepseek-flash', label: 'DeepSeek Flash' }, { value: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' }]} />
-              </div>
+              </div>}
               <label>API Key
-                <input type="password" value={key} placeholder={config.configured ? '已保存，留空保留原密钥' : '填写 DeepSeek API Key'}
+                <input type="password" value={key} placeholder={saved ? '已保存，留空保留原密钥' : '填写该服务的 API Key'}
                   autoComplete="new-password" spellCheck={false} autoCapitalize="none" maxLength={256}
-                  disabled={busy || !config.available} required={!config.configured}
-                  onChange={(event) => setKey(event.target.value)} />
+                  disabled={busy || !config.available} required={!saved}
+                  onChange={(event) => { setKey(event.target.value); setError(''); setNotice(''); setModels([]); }} />
               </label>
               <label className="account-model-enable">
                 <input type="checkbox" checked={enabled} disabled={busy || !config.available}
                   onChange={(event) => setEnabled(event.target.checked)} />启用自带密钥
               </label>
-              <p className="account-model-help">聊天、讲解和规划使用你的 DeepSeek 账户计费。对话仍可从输入框切换模型。密钥加密保存。</p>
+              <p className="account-model-help">{custom ? '使用 OpenAI 兼容的 Chat Completions 接口。测试仅读取模型列表，保存后应用到对话、幕僚长和画像。' : '对话可在输入框切换 DeepSeek 模型。'}密钥按地址分别加密保存。</p>
               <div className="account-model-actions">
-                <button type="submit" className="primary" disabled={busy || !config.available || !dirty || (!config.configured && !key.trim())}>保存设置</button>
-                <button type="button" className="ghost" disabled={busy || !config.available || !config.configured || dirty}
-                  onClick={() => void run(testAccountDeepSeek, 'DeepSeek 已接受保存的密钥。')}>测试连接</button>
-                {config.configured && <button type="button" className="ghost" disabled={busy}
+                <button type="submit" className="primary" disabled={busy || !config.available || !dirty || !ready || !model.trim()}>保存设置</button>
+                <button type="button" className="ghost" disabled={busy || !config.available || !ready}
+                  onClick={() => void run(async () => {
+                    setModels([]);
+                    setTesting(true);
+                    try {
+                      const result = await testAccountDeepSeek({ ...payload, baseUrl: url, model: 'preview' });
+                      setModels(result.models ?? []);
+                      setTested(true);
+                    } finally {
+                      setTesting(false);
+                    }
+                  }, custom ? '已连接。模型列表请求成功，尚未测试生成。' : 'DeepSeek 已接受保存的密钥。') }>{testing ? '正在连接…' : '测试连接'}</button>
+                {config.configured && url === config.baseUrl && <button type="button" className="ghost" disabled={busy}
                   onClick={() => setDeleting(true)}>删除密钥</button>}
               </div>
+              {error && <div ref={feedback} className="account-result" role="alert">{error}</div>}
+              {notice && <div ref={feedback} className="account-result" role="status">
+                <strong>{notice}</strong>
+                {custom && tested && <>
+                  <span>返回 {models.length} 个模型{model.trim() && (models.includes(model.trim()) ? ' · 当前模型在列表中' : ' · 未找到当前模型，请核对 ID')}</span>
+                  {models.length > 0 && <div className="account-model-results">
+                    {models.map(id => <button key={id} type="button" aria-pressed={model === id}
+                      onClick={() => setModel(id)}>{id}</button>)}
+                  </div>}
+                </>}
+              </div>}
               {deleting && <div className="account-delete-confirm">
-                <span>删除后需重新配置个人密钥，才能继续使用 Agent。</span>
+                <span>删除当前服务的密钥？其他服务的密钥会保留，需手动启用。</span>
                 <button type="button" className="ghost" disabled={busy} onClick={() => setDeleting(false)}>取消</button>
                 <button type="button" className="primary" disabled={busy} onClick={() =>
                   void run(async () => reset(await deleteAccountDeepSeek()), '密钥已删除。')}>确认删除</button>

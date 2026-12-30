@@ -66,6 +66,10 @@ Select a passage in a note to start a discussion. Save approved drafts to a note
 
 The personal profile brings together preferences, interests, and recent observations from conversations and authorized notes. Profile entries can be reviewed and managed independently of planning memory.
 
+In profile settings, you can compare up to 80 recent confirmed long-term memories for changes in habits and exceptions to earlier patterns. Run a review on demand or enable a daily check. Automatic checks skip the model when the input is unchanged. Reviews use your configured model and may incur charges. Each comparison links to the original records, which you can edit or keep together.
+
+With V71, the same review can evaluate up to 40 long-term candidates against quoted dialogue, authorized note excerpts, calendar feedback, task transitions and reflections. A second model call checks eligible patterns for counterexamples. Both chat modes use the same evidence-backed patterns. The profile groups supporting records by experience and distinguishes inferred patterns from personal confirmation.
+
 ## Quick start
 
 Docker and Docker Compose are required.
@@ -111,7 +115,9 @@ In PowerShell, run the command on one line without the trailing backslashes.
 
 ### 4. Connect a model
 
-Sign in at [localhost:8080](http://localhost:8080). Open the account menu in the lower-left corner, select **User Center**, then save and enable a personal DeepSeek API key.
+Sign in at [localhost:8080](http://localhost:8080). Open the account menu in the lower-left corner, select **User Center**, then choose a model service. DeepSeek, OpenAI and local CLIProxyAPI are available by default. Choose **Local CPA** for `http://127.0.0.1:8317/v1` (translated to the Docker host inside containers). Enter the proxy key, test the connection, select the exact model ID, choose the reasoning effort and enable the route. Testing reads `/models` without saving or generating text. The proxy must accept Chat Completions and the selected effort value. Keys are encrypted separately per account and endpoint.
+
+For additional trusted OpenAI-compatible endpoints, set `ACCOUNT_MODEL_ENDPOINTS` to a comma-separated list of exact base URLs without trailing slashes in the Compose environment. Only allow endpoints trusted with user content. Embeddings use their own configuration.
 
 **Data and model access.** Conversations, planning, note drafting, memory extraction, and indexing summaries use the active account’s model credentials. These features send relevant context to the configured model provider. Notes remain available for browsing and editing without a model key.
 
@@ -148,7 +154,7 @@ docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.gr
 
 Graphiti links active profile entries to supporting evidence. Neo4j uses a dedicated persistent volume. Disabling shared embeddings pauses new evidence ingestion. Existing relationships remain readable, and notes remain searchable by keyword and date.
 
-**Web search.** The conversation agent can consult external sources and cite them in its response. Search uses the active account’s DeepSeek key. Set `WEB_SEARCH_ENABLED=false` to disable it. See [DeepSeek search billing](https://api-docs.deepseek.com/guides/search/#billing).
+**Web search.** The conversation agent can consult external sources and cite them in its response. Account-based search is available on the DeepSeek route only. Set `WEB_SEARCH_ENABLED=false` to disable it. See [DeepSeek search billing](https://api-docs.deepseek.com/guides/search/#billing).
 
 </details>
 

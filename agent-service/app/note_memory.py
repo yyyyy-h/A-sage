@@ -10,7 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from .harness import Harness
-from .memory_signal import MemoryKind, comparison_key, distinct_signals, semantic_key
+from .memory_signal import DimensionLabels, MemoryKind, comparison_key, distinct_signals, semantic_key
 from .provider import LlmProvider
 from .prompts import PROFILE_ANALYSIS_ROLE
 from .model_output import extract_json
@@ -35,6 +35,7 @@ class NoteMemoryRequest(BaseModel):
 class Signal(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     kind: MemoryKind
+    dimensions: DimensionLabels | None = None
     topic: str = Field(min_length=1, max_length=80)
     content: str = Field(min_length=1, max_length=300)
     evidence: str = Field(min_length=2, max_length=240)

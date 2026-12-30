@@ -1,6 +1,10 @@
 package com.notesagent.api;
 
+import com.notesagent.auth.AccountModelKeys;
 import com.notesagent.chat.UserMemory;
+import com.notesagent.chat.ProfileRelabel;
+import com.notesagent.chat.ProfileReflection;
+import com.notesagent.chat.DialogueProfileJobs;
 import com.notesagent.chat.RecentSituation;
 import com.notesagent.tenant.TenantContext;
 import jakarta.validation.Valid;
@@ -26,7 +30,56 @@ public class UserMemoryController {
 
     private final RecentSituation situation;
 
-    public UserMemoryController(UserMemory memory, RecentSituation situation) {
+    private final DialogueProfileJobs jobs;
+    private final AccountModelKeys keys;
+    private final ProfileRelabel relabel;
+    private final ProfileReflection reflection;
+
+    @PostMapping("/reflection")
+    public Map<String,Object> reflect() {
+        reflection.review(TenantContext.require());
+        return settings();
+    }
+
+    @PutMapping("/reflection")
+    public Map<String,Object> automaticReflection(@RequestBody @Valid NotebookAccess request) {
+        reflection.enable(TenantContext.require(),request.enabled());
+        return settings();
+    }
+
+    @DeleteMapping("/reflection/{id}")
+    public Map<String,Object> dismissComparison(@PathVariable UUID id) {
+        reflection.dismiss(TenantContext.require(),id);
+        return settings();
+    }
+
+    @PostMapping("/dimensions/reclassify")
+    public ProfileRelabel.Batch reclassify() {
+        return relabel.run(TenantContext.require());
+    }
+
+    @RequestMapping(value="/history", method={RequestMethod.GET,RequestMethod.POST})
+    public DialogueProfileJobs.History history(@RequestParam String zone, jakarta.servlet.http.HttpServletRequest request) {
+        try {
+            var owner = TenantContext.require();
+            boolean start = "POST".equals(request.getMethod());
+            if (start) {
+                var key = keys.status(owner);
+                if (!key.available() || !key.enabled()) {
+                    throw new ApiException(403, "ACCOUNT_KEY_REQUIRED", "请先在用户中心配置并启用模型密钥。");
+                }
+            }
+            return jobs.history(owner, java.time.ZoneId.of(zone), start);
+        } catch (java.time.DateTimeException invalidZone) {
+            throw new ApiException(400,"INVALID_TIME_ZONE","无法识别当前时区");
+        }
+    }
+
+    public UserMemoryController(UserMemory memory, RecentSituation situation, DialogueProfileJobs jobs, AccountModelKeys keys, ProfileRelabel relabel, ProfileReflection reflection) {
+        this.reflection = reflection;
+        this.relabel = relabel;
+        this.keys = keys;
+        this.jobs = jobs;
         this.situation = situation;
         this.memory = memory;
     }

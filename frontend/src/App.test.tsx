@@ -643,6 +643,44 @@ describe('App（聊天式）', () => {
     expect(window.location.pathname).toBe('/chat/c1');
   });
 
+  it('本地 CPA 可先测试再选模型，切换地址不会携带其他密钥', async () => {
+    const config = { available: true, configured: true, enabled: true, model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com' };
+    const fetchMock = mockFetch([
+      ['GET', '/api/auth/me', { username: 'learner' }],
+      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '对话导航测试' }] }],
+      ['GET', '/api/conversations/c1/messages', { items: [] }],
+      ['GET', '/api/conversations/c1', { currentSessionId: null }],
+      ['GET', '/api/account/deepseek', config],
+      ['PUT', '/api/account/deepseek', { ...config, baseUrl: 'http://127.0.0.1:8317/v1', model: 'gpt-6.3-astra', effort: 'low' }],
+      ['POST', '/api/account/deepseek/test', { ok: true, models: ["gpt-6.3-astra"] }],
+    ]);
+    render(<App initialSession />);
+    await screen.findByRole('heading', { name: '对话导航测试' });
+    fireEvent.click(screen.getByRole('button', { name: '用户中心' }));
+    const panel = within(await screen.findByRole('dialog', { name: '用户中心' }));
+    const input = await panel.findByLabelText('API Key');
+    expect(input).toHaveAttribute('type', 'password');
+    fireEvent.change(input, { target: { value: 'old-unsaved-key' } });
+    fireEvent.click(panel.getByRole('button', { name: '本地 CPA' }));
+    expect(input).toHaveValue('');
+    expect(panel.getByLabelText('服务地址')).toHaveValue('http://127.0.0.1:8317/v1');
+    expect(panel.getByRole('combobox', { name: '思考强度' })).toHaveValue('low');
+    const test = panel.getByRole('button', { name: '测试连接' });
+    expect(test).toBeDisabled();
+    fireEvent.change(input, { target: { value: 'cpa-test-key' } });
+    fireEvent.click(test);
+    await panel.findByText(/已连接。模型列表请求成功/);
+    expect(document.querySelector('#account-model-list option')).toHaveValue('gpt-6.3-astra');
+    fireEvent.click(panel.getByRole('button', { name: 'gpt-6.3-astra' }));
+    expect(panel.getByText(/当前模型在列表中/)).toBeVisible();
+    fireEvent.click(panel.getByRole('button', { name: '保存设置' }));
+    await panel.findByText('设置已保存。');
+    const request = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/api/account/deepseek') && init?.method === 'PUT');
+    expect(JSON.parse(String(request?.[1]?.body))).toEqual({ baseUrl: 'http://127.0.0.1:8317/v1',
+      effort: 'low', enabled: true, apiKey: 'cpa-test-key', model: 'gpt-6.3-astra' });
+    expect(input).toHaveValue('');
+  });
+
   it('从账户区域打开用户中心，保存密钥后清空输入并可测试已保存配置', async () => {
     const config = { available: true, configured: false, enabled: false, model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com' };
     const fetchMock = mockFetch([

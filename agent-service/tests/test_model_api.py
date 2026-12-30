@@ -42,6 +42,13 @@ def test_internal_model_gateway(monkeypatch):
             result = client.post(url, headers=headers, json={**body, "user": user, "stream": True})
             assert [json.loads(line) for line in result.iter_lines()] == [{"delta": "你好"}, terminal]
         assert calls == [("s", "u"), ("s", "u"), ("s", "fail")]
+        labels = client.post(url, headers=headers, json={**body, "system": "{{profile-dimensions-v1}}"})
+        assert labels.status_code == 200
+        system, user = calls.pop()
+        assert user == "u" and "{{" not in system
+        from app.memory_signal import DIMENSIONS
+        assert all(key in system for key in DIMENSIONS)
+
 
 
 def test_only_node_can_dispatch_a_bound_read_once():

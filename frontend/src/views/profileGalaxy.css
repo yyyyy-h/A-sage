@@ -49,7 +49,7 @@
 .pg-panel details {border-top:1px solid var(--hair)}
 .pg-panel summary {display:flex;align-items:center;gap:9px;padding:14px 0;cursor:pointer;font-size:15px}
 .pg-panel summary:after {content:'+';color:var(--pg-tone)}
-.pg-panel details[open] summary:after {content:'−'}
+.pg-panel details[open] > summary:after {content:'−'}
 .pg-panel small {font-size:12px;color:var(--pg-tone);display:block;margin-left:auto;white-space:nowrap}
 .pg-panel .pg-memory {display:block;text-align:left;font-size:14px;line-height:1.8;padding:0 0 16px;white-space:normal}
 .pg-memory:hover {color:var(--pg-tone)}
@@ -129,3 +129,35 @@
   background:white;
   box-shadow:0 0 0 1px currentColor,0 0 5px currentColor;
 }
+
+.pg-letter {--pg-tone:var(--faint);padding-right:5px}
+.pg-letter-meta,.pg-letter-meta button {display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--faint);font-size:12px}
+.pg-letter-meta {margin:0 0 26px;gap:16px}
+.pg-letter-meta svg,.pg-letter details svg {width:13px;height:13px;vertical-align:middle}
+.pg-panel .pg-letter p {font:normal clamp(16px,1.14cqw,19px)/1.95 "Songti SC",SimSun,serif;color:var(--ink);margin:0 0 5px;white-space:pre-wrap}
+.pg-letter section {margin-bottom:24px}
+.pg-letter h3 {font-size:13px;letter-spacing:.1em;font-weight:500;color:var(--faint);margin-bottom:8px}
+.pg-panel .pg-letter details {border:none}
+.pg-panel .pg-letter summary {width:fit-content;font-size:12px;padding:6px 0;color:var(--faint)}
+.pg-letter details button {display:block;border-left:1px solid var(--hair);padding:3px 12px;margin:10px 0;text-align:left;font-size:13px;line-height:1.7}
+.pg-letter details span {display:block;font-size:11px;color:var(--faint)}
+.pg-letter footer {text-align:right;font:italic 17px Georgia,serif;margin:0 0 24px}
+.pg-letter small {color:var(--faint)}
+.pg-letter button:hover,.pg-letter summary:hover {color:var(--ink);text-decoration:underline;text-underline-offset:4px}
+@container (min-width:881px) {
+  .profile-galaxy[data-reading=true] .pg-field {left:29%;width:min(57%,clamp(620px,calc((100svh - 138px)*1.24),1330px))}
+  .profile-galaxy[data-reading=true] .pg-panel {width:39%;right:3%;padding:6px 14px 24px 1.5%;background:var(--space);box-shadow:-20px 0 24px var(--space)}
+}
+
+.pg-insight h3 {font-weight:500;line-height:1.7;color:var(--pg-tone);letter-spacing:.1em;margin:24px 0 10px;font-size:13px}
+.pg-insight h4 {font-size:16px;font-weight:600;line-height:1.6;margin:0 0 10px}
+.pg-insight .pg-reading > p {color:var(--ink);font:normal clamp(16px,1.14cqw,19px)/1.95 "Songti SC",SimSun,serif;margin:0 0 9px}
+.pg-insight .pg-reading p.pg-boundary {font-family:inherit;font-size:14px;line-height:1.8;color:var(--faint);padding-left:12px;border-left:1px solid var(--hair)}
+.pg-insight summary span {font:italic 14px Georgia,serif;color:var(--pg-tone)}
+.pg-insight summary:after {margin-left:auto}
+.pg-insight .pg-references {border:0;padding:0 0 12px}
+.pg-insight .pg-references summary {font-size:12px;color:var(--faint);padding:6px 0;width:fit-content}
+.pg-insight .pg-references summary:hover {color:var(--ink)}
+.pg-insight .pg-references h4 {font-size:13px;color:var(--pg-tone);margin-top:10px}
+.pg-insight .pg-letter-meta {margin-bottom:18px}
+.pg-panel .pg-archive {margin-top:12px}

@@ -57,8 +57,10 @@ class DeepSeekProvider:
         thinking: bool | None = None,
         temperature: float | None = None,
         reasoning_effort: str | None = None,
+        compatible: bool = False,
     ) -> None:
         self.api_key = api_key
+        self.compatible = compatible
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
@@ -91,7 +93,10 @@ class DeepSeekProvider:
             ],
             "stream": stream,
         }
-        if self.thinking is None:
+        if self.compatible:
+            if self.reasoning_effort:
+                payload["reasoning_effort"] = self.reasoning_effort
+        elif self.thinking is None:
             payload["temperature"] = 0
         else:
             payload["thinking"] = {"type": "enabled" if self.thinking else "disabled"}

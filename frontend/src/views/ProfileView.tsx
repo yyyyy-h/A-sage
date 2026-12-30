@@ -6,11 +6,100 @@ import {
   MessageSquare, Plus, RefreshCw, Settings2, UserRound, X,
 } from 'lucide-react';
 import {
-  getUserMemory, keepPreviousMemory, listNotebooks, listNotes, removeUserMemory, saveUserMemory, setAutomaticMemoryNotebook, setPersonalNotebook,
+  reviewProfile, enableProfileReview, dismissProfilePair, reclassifyProfile, profileHistory, type ProfileHistory, getUserMemory, keepPreviousMemory, listNotebooks, listNotes, removeUserMemory, saveUserMemory, setAutomaticMemoryNotebook, setPersonalNotebook,
   type MemoryEntry, type MemoryInput, type MemoryKind, type Notebook, type NoteItem, type UserMemorySettings,
 } from '../api/client';
 import './profile.css';
 import ProfileGalaxy from './ProfileGalaxy';
+
+function DimensionReview({ count, refresh }: { count: number; refresh: () => void }) {
+  const [running, setRunning] = useState(false);
+  const [notice, setNotice] = useState('');
+  const stop = useRef(false);
+  useEffect(() => () => { stop.current = true; }, []);
+
+  async function start() {
+    if (running) return;
+    setRunning(true);
+    stop.current = false;
+    let processed = 0;
+    let classified = 0;
+    setNotice(`正在整理 0 / ${count} 条`);
+    try {
+      while (processed < count && !stop.current) {
+        const batch = await reclassifyProfile();
+        if (!batch.processed) break;
+        processed += batch.processed;
+        classified += batch.classified;
+        setNotice(`正在整理 ${processed} / ${count} 条`);
+      }
+      setNotice(`本次归类 ${classified} 条，依据不足暂留空 ${processed - classified} 条。`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : '整理中断，已保存的批次会保留。');
+    } finally {
+      refresh();
+      setRunning(false);
+    }
+  }
+
+  if (!count && !notice) return null;
+  return <section className="profile-history">
+    <strong>七维画像归类</strong>
+    <p>将 {count} 条尚未按语义分类的长期记忆正文和主题交给当前模型，会消耗模型额度。只更新维度标签，关闭窗口后当前批次完成即停。</p>
+    {notice && <div role="status">{notice}</div>}
+    {count > 0 && <button type="button" className="ghost" disabled={running} onClick={() => void start()}>
+      {running ? '正在归类…' : '整理旧画像'}
+    </button>}
+  </section>;
+}
+
+function HistoryReview({ refresh }: { refresh: () => void }) {
+  const [status, setStatus] = useState<ProfileHistory>();
+  const [issue, setIssue] = useState('');
+  const [request, setRequest] = useState({ start: false });
+  const [busy, setBusy] = useState(true);
+  const running = useRef(false);
+  const done = useRef(refresh);
+  done.current = refresh;
+
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function load(start: boolean) {
+      try {
+        const next = await profileHistory(start);
+        if (!live) return;
+        setIssue('');
+        setStatus(next);
+        if (next.pending) timer = setTimeout(() => void load(false), 5000);
+        else if (running.current || start) done.current();
+        running.current = next.pending > 0;
+      } catch (error) {
+        if (live) setIssue(error instanceof Error ? error.message : '暂时无法读取回溯进度');
+      } finally {
+        if (live) setBusy(false);
+      }
+    }
+    void load(request.start);
+    return () => { live = false; clearTimeout(timer); };
+  }, [request]);
+
+  return <section className="profile-history">
+    <strong>历史对话回溯</strong>
+    <p>用当前模型分析今天以前尚未整理的普通对话和幕僚长消息，提取长期规律。会消耗模型额度，关闭窗口后仍会继续。</p>
+    <div role="status">
+      {issue || (status ? <>
+        {status.pending > 0 ? <progress value={status.processed} max={status.processed + status.pending} /> : null}
+        {status.processed + status.pending > 0 && <p>累计处理 {status.processed} / {status.processed + status.pending} 条，{status.saved} 条产生记忆或线索{status.failed ? `，${status.failed} 条失败` : ''}</p>}
+        {status.pending ? '后台整理中' : status.available ? `${status.available} 条消息可回溯` : status.failed ? '可重试失败的消息' : '暂无待回溯的消息'}
+      </> : '正在检查历史消息…')}
+    </div>
+    {(issue || (status && (status.available > 0 || status.failed > 0) && !status.pending)) ? <button type="button" className="ghost" disabled={busy}
+      onClick={() => { setBusy(true); setRequest({ start: !issue }); }}>
+      {issue ? '重新检查' : status?.failed ? '继续回溯并重试' : '开始回溯'}
+    </button> : null}
+  </section>;
+}
 
 const kinds: Record<MemoryKind, string> = {
   preference: '偏好', constraint: '现实约束', interest: '兴趣爱好', tendency: '性格与行为倾向', recent: '近期状态',
@@ -71,6 +160,7 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
   const [draft, setDraft] = useState<MemoryInput>();
   const [editing, setEditing] = useState<string>();
   const [filter, setFilter] = useState<Filter>('all');
+  const [reviewing, setReviewing] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -133,6 +223,32 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
   const visibleGroups = filter === 'all' ? groups.filter(({ id }) => id !== 'candidates' || byGroup[id].length) :
     groups.filter(({ id }) => id === filter);
 
+  function locateMemory(id?: string) {
+    setFilter('all');
+    requestAnimationFrame(() => {
+      const target = id ? document.getElementById(`memory-${id}`) : listPanel.current;
+      target?.scrollIntoView?.({ block: id ? 'center' : 'start' });
+      if (id) target?.focus({ preventScroll: true });
+    });
+  }
+
+  async function reflect(enabled?: boolean) {
+    setBusy(true);
+    setReviewing(enabled === undefined);
+    setError('');
+    try {
+      setSettings(await (enabled === undefined ? reviewProfile() : enableProfileReview(enabled)));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '复核未完成，请稍后再试。');
+    } finally {
+      setReviewing(false);
+      setBusy(false);
+    }
+  }
+
+  const canReview = byGroup['long-term'].length >= 2 || memories.some(m => m.state === 'candidate' && m.kind !== 'recent');
+  const sourceNames = { dialogue: '对话', chief: '幕僚长', note: '笔记', event: '日程反馈', task: '任务状态', reflection: '复盘' };
+
   function renderEntry(entry: MemoryEntry) {
     const { sourceNoteId, conversationId } = entry;
     const previous = memories.find(row => row.id === settings?.changes?.[entry.id]);
@@ -140,9 +256,11 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
     const review = previous ? { expectedMessage, previous: previous.id, previousContent: previous.content } : {};
     const crossTopic = previous && previous.profileTopic !== entry.profileTopic;
     const versions = settings?.versions?.[entry.id] ?? [];
+    const support = settings?.support?.filter(s => s.memoryId === entry.id) ?? [];
+    const episodes = [...new Set(support.map(s => s.episode))];
     const knowledge = entry.knowledge ?? 'legacy';
     const label = {
-      user_confirmed: '本人确认', note_observation: '笔记观察', dialogue_observation: '对话记录',
+      user_confirmed: '本人确认', note_observation: '笔记观察', dialogue_observation: '对话记录', observed_pattern: '自主归纳',
       inference: '待验证推断', clue: '待确认线索', legacy: '确认方式未知',
     }[knowledge];
     const showConversationLink = conversationId && !entry.profileTopic;
@@ -167,21 +285,30 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
             </div>
             <small>{crossTopic && '采用新判断后，原判断会移入历史版本。'}如果只是场景不同，可以在「修改后确认」里写明各自适用的条件。</small>
           </section> : <p>{entry.content}</p>}
+          {episodes.length > 0 && <details className="profile-versions">
+            <summary>{episodes.length} 次独立经历 · {support[0].approved ? '自主归纳依据' : '仍待验证'}</summary>
+            {episodes.map((episode, i) => <blockquote key={episode}>
+              <small>经历 {i + 1}</small>
+              {support.filter(s => s.episode === episode).map((s, j) => <div key={j}>
+                <time dateTime={s.day}>{s.day}</time> · {sourceNames[s.source]} · {s.excerpt}
+              </div>)}
+            </blockquote>)}
+          </details>}
           {versions.length > 0 && <details className="profile-versions">
             <summary>查看过去的 {versions.length} 版判断</summary>
             <small>仅供回看，不参与当前回答</small>
             {versions.map(v => <blockquote key={v.id}><time dateTime={v.observedOn}>{v.observedOn}</time> · {v.content}</blockquote>)}
           </details>}
-          {entry.evidence && <blockquote>{entry.evidence}</blockquote>}
+          {entry.evidence && <blockquote>{entry.sourceMessageId && !conversationId && <small>幕僚长对话</small>}{entry.evidence}</blockquote>}
           {!!entry.profileSources?.length && <details>
             <summary>查看 {entry.profileSources.length} 条对话依据</summary>
             {entry.profileSources.map(({ messageId, conversationId: sourceId, createdAt, quote, precedingReply }) =>
               <blockquote key={messageId}>
                 {precedingReply && <small>上一条回复：{precedingReply}</small>}
                 <div>用户：{quote}</div>
-                <button type="button" className="ghost profile-source-link" onClick={() => onOpenConversation(sourceId)}>
+                {sourceId ? <button type="button" className="ghost profile-source-link" onClick={() => onOpenConversation(sourceId)}>
                   <time dateTime={createdAt}>{new Date(createdAt).toLocaleDateString()}</time><ArrowUpRight size={14} />
-                </button>
+                </button> : <small>幕僚长对话 · {new Date(createdAt).toLocaleDateString()}</small>}
               </blockquote>)}
           </details>}
           <div className="profile-entry-actions">
@@ -229,14 +356,7 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
       </header>
 
       {settings?.profileIndex?.dimensions.length === 7 && (
-        <ProfileGalaxy index={settings.profileIndex} entries={settings.entries} onLocate={(id) => {
-          setFilter('all');
-          requestAnimationFrame(() => {
-            const target = id ? document.getElementById(`memory-${id}`) : listPanel.current;
-            target?.scrollIntoView?.({ block: id ? 'center' : 'start' });
-            if (id) target?.focus({ preventScroll: true });
-          });
-        }} />
+        <ProfileGalaxy index={settings.profileIndex} entries={settings.entries} onLocate={locateMemory} />
       )}
       <div className="profile-content">
         {error && !draft && !showSettings && <p className="profile-feedback" role="alert">{error}</p>}
@@ -256,6 +376,19 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
               ))}
             </div>
 
+            {settings.comparisons?.map(pair => {
+              const earlier = memories.find(e => e.id === pair.earlier);
+              const later = memories.find(e => e.id === pair.later);
+              if (!earlier || !later) return null;
+              return <section className="profile-comparison" key={pair.id}>
+                <strong>{pair.kind === 'change' ? '这个判断还适用吗？' : '这两种做法分别适用于什么情况？'}</strong>
+                { [earlier, later].map(entry => <button key={entry.id} type="button" onClick={() => locateMemory(entry.id)}>
+                  <time>{entry.observedOn}</time><span>{entry.content}</span><ArrowUpRight size={14} />
+                </button>) }
+                <button className="ghost" type="button" disabled={locked}
+                  onClick={() => void mutate(() => dismissProfilePair(pair.id))}>保留两条，不再提示</button>
+              </section>;
+            })}
             <RecentSituation revision={settings} />
             <div className="profile-workbench" ref={listPanel}>
               <nav className="profile-filters" aria-label="画像分类">
@@ -338,6 +471,19 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
             {showSettings && (
               <ProfileDialog title="记忆设置" busy={busy} onDismiss={() => { setError(''); setShowSettings(false); }}>
                 {error && <p className="profile-feedback" role="alert">{error}</p>}
+                <section className="profile-history">
+                  <strong>画像复核</strong>
+                  <p>对照近期长期记忆，检查变化与例外。复核候选时会将相关对话、获准笔记、任务状态、日程反馈和复盘发送给模型。通过独立复核的规律会用于后续对话，每次最多调用两次模型。</p>
+                  <label><input type="checkbox" disabled={locked} checked={settings?.reflection?.enabled ?? false}
+                    onChange={e => void reflect(e.target.checked)} /> 每天检查一次，仅在资料变化时调用模型</label>
+                  <div><button type="button" disabled={locked || !canReview} className="ghost"
+                    onClick={() => void reflect()}>{reviewing ? '正在对照…' : '立即复核'}</button></div>
+                  <p role="status">{settings?.reflection?.failed ? '上次复核未完成，可重试。'
+                    : settings?.reflection?.checkedAt ? `上次检查 ${new Date(settings.reflection.checkedAt).toLocaleString()} · ${settings.comparisons?.length ?? 0} 组待核对`
+                    : !canReview ? '需要一条长期候选或两条已确认的长期记忆。' : ''}</p>
+                </section>
+                <DimensionReview count={settings?.pendingDimensions ?? 0} refresh={() => setRefresh(n => n + 1)} />
+                <HistoryReview refresh={() => setRefresh(n => n + 1)} />
                 <p className="profile-settings-intro">选择 Agent 可以回看的笔记本，或让它在获准的笔记下次保存后更新记忆。</p>
                 {notebooks.length === 0 ? <p className="profile-empty">还没有笔记本。</p> : (
                   <table className="profile-settings-table">

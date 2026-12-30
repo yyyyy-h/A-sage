@@ -1,12 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { getUserMemory, keepPreviousMemory, listNotebooks, saveUserMemory, type MemoryEntry } from '../api/client';
+import { reviewProfile, dismissProfilePair, reclassifyProfile, profileHistory, getUserMemory, keepPreviousMemory, listNotebooks, saveUserMemory, type MemoryEntry } from '../api/client';
 import { dimensions } from './ProfileGalaxy';
 import ProfileView from './ProfileView';
 
 vi.mock('./RecentSituation', () => ({ default: () => null }));
 vi.mock('../api/client', () => ({
-  getUserMemory: vi.fn(), keepPreviousMemory: vi.fn(), listNotebooks: vi.fn(), saveUserMemory: vi.fn(),
+  reviewProfile: vi.fn(), dismissProfilePair: vi.fn(), reclassifyProfile: vi.fn(), profileHistory: vi.fn(), getUserMemory: vi.fn(), keepPreviousMemory: vi.fn(), listNotebooks: vi.fn(), saveUserMemory: vi.fn(),
 }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
@@ -74,4 +74,72 @@ it('同一维度内记忆去重，跨维度仍各自统计', () => {
   ], unclassified: [] };
   expect(dimensions(index).map(d => d.count)).toEqual([2, 2, 1]);
   expect(dimensions(index)[0].depth).toBe(1);
+});
+
+it('仅在主动开始回溯后提交历史任务', async () => {
+  vi.mocked(getUserMemory).mockResolvedValue({ notebookIds: [], entries: [] });
+  vi.mocked(listNotebooks).mockResolvedValue({ items: [], unfiledCount: 0 });
+  const initial = { available: 3, processed: 0, pending: 0, saved: 0, failed: 0 };
+  vi.mocked(profileHistory).mockResolvedValueOnce(initial).mockResolvedValue({ ...initial, available: 0, pending: 3 });
+  render(<ProfileView onLogout={vi.fn()} onOpenNote={vi.fn()} onOpenConversation={vi.fn()} />);
+  const settings = screen.getByRole('button', { name: '记忆设置' });
+  await waitFor(() => expect(settings.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(settings);
+  const start = await screen.findByText('开始回溯');
+  expect(profileHistory).toHaveBeenCalledWith(false);
+  fireEvent.click(start);
+  expect(await screen.findByText('后台整理中')).toBeTruthy();
+  expect(profileHistory).toHaveBeenCalledWith(true);
+});
+
+it('仅主动整理旧画像时分批归类并标明留空数量', async () => {
+  vi.mocked(getUserMemory).mockResolvedValue({ notebookIds: [], entries: [], pendingDimensions: 17 });
+  vi.mocked(listNotebooks).mockResolvedValue({ items: [], unfiledCount: 0 });
+  vi.mocked(profileHistory).mockResolvedValue({ available: 0, processed: 0, pending: 0, saved: 0, failed: 0 });
+  vi.mocked(reclassifyProfile).mockResolvedValueOnce({ processed: 16, classified: 15 })
+    .mockResolvedValueOnce({ processed: 1, classified: 1 });
+  render(<ProfileView onLogout={vi.fn()} onOpenNote={vi.fn()} onOpenConversation={vi.fn()} />);
+  const settings = screen.getByRole('button', { name: '记忆设置' });
+  await waitFor(() => expect(settings.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(settings);
+  expect(reclassifyProfile).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByText('整理旧画像'));
+  expect(await screen.findByText('本次归类 16 条，依据不足暂留空 1 条。')).toBeTruthy();
+  expect(reclassifyProfile).toHaveBeenCalledTimes(2);
+});
+
+it('复核先列出对照，忽略时保留原记忆', async () => {
+  const settings = { notebookIds: [], entries: [old, { ...next, state: 'confirmed' as const }] };
+  vi.mocked(getUserMemory).mockResolvedValue(settings);
+  vi.mocked(listNotebooks).mockResolvedValue({ items: [], unfiledCount: 0 });
+  vi.mocked(profileHistory).mockResolvedValue({ available: 0, processed: 0, pending: 0, saved: 0, failed: 0 });
+  vi.mocked(reviewProfile).mockResolvedValue({ ...settings,
+    comparisons: [{id:'pair',earlier:old.id,later:next.id,kind:'change'}] });
+  vi.mocked(dismissProfilePair).mockResolvedValue(settings);
+  render(<ProfileView onLogout={vi.fn()} onOpenNote={vi.fn()} onOpenConversation={vi.fn()} />);
+  const button = screen.getByRole('button', {name:'记忆设置'});
+  await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(button);
+  fireEvent.click(await screen.findByText('立即复核'));
+  expect(await screen.findByText('这个判断还适用吗？')).toBeTruthy();
+  fireEvent.click(screen.getByText('保留两条，不再提示'));
+  await waitFor(() => expect(screen.queryByText('这个判断还适用吗？')).toBeNull());
+  expect(dismissProfilePair).toHaveBeenCalledWith('pair');
+  expect(saveUserMemory).not.toHaveBeenCalled();
+});
+
+it('同一经历的多份材料只计一次，单条长期候选也能复核', async () => {
+  const base = { memoryId: next.id, approved: false, day: '2026-12-21', episode: '0' };
+  vi.mocked(getUserMemory).mockResolvedValue({ notebookIds: [], entries: [next], support: [
+    { ...base, source: 'event', excerpt: '午间推迟' },
+    { ...base, source: 'task', excerpt: '晚上完成' },
+    { ...base, episode: '1', source: 'chief', excerpt: '次日反馈' },
+  ] });
+  vi.mocked(listNotebooks).mockResolvedValue({ items: [], unfiledCount: 0 });
+  vi.mocked(profileHistory).mockResolvedValue({ available: 0, processed: 0, pending: 0, saved: 0, failed: 0 });
+  render(<ProfileView onLogout={vi.fn()} onOpenNote={vi.fn()} onOpenConversation={vi.fn()} />);
+  fireEvent.click(await screen.findByText('2 次独立经历 · 仍待验证'));
+  expect(screen.getByText(/任务状态 · 晚上完成/)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '记忆设置' }));
+  expect(await screen.findByText('立即复核')).toBeEnabled();
 });

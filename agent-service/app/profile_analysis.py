@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .contract import RecentTurn
 from .harness import Harness
-from .memory_signal import MemoryKind, distinct_signals, semantic_key
+from .memory_signal import DimensionLabels, MemoryKind, distinct_signals, semantic_key
 from .prompts import PROFILE_ANALYSIS_ROLE
 from .provider import DeepSeekProvider, LlmProvider
 from .model_output import extract_json
@@ -49,6 +49,7 @@ class MemorySignal(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     basis: Literal["self_statement", "contextual_pattern", "contextual_clue"]
     kind: MemoryKind
+    dimensions: DimensionLabels | None = None
     content: str = Field(min_length=1, max_length=500)
     evidence: str = Field(min_length=2, max_length=240)
     explicit: bool = False
@@ -101,10 +102,12 @@ class AnalysisDiagnostics(BaseModel):
 class DialogueAnalysisResult(BaseModel):
     memorySignals: list[MemorySignal]
     diagnostics: AnalysisDiagnostics
+    reviewStatus: Literal["not_needed", "completed", "failed"] = "not_needed"
+    stableIndices: list[int] = Field(default_factory=list)
 
 
 def analyze_dialogue(req: DialogueAnalysisRequest, provider: LlmProvider) -> DialogueAnalysisResult:
-    if isinstance(provider, DeepSeekProvider):
+    if isinstance(provider, DeepSeekProvider) and not provider.compatible:
         provider = DeepSeekProvider(provider.api_key, provider.model, provider.base_url, provider.timeout,
                                     thinking=False, temperature=0)
 
@@ -139,5 +142,27 @@ def analyze_dialogue(req: DialogueAnalysisRequest, provider: LlmProvider) -> Dia
         return DialogueAnalysisResult(memorySignals=accepted, diagnostics=AnalysisDiagnostics(
             proposed=len(proposals), accepted=len(accepted), rejected=sum(reasons.values()), reasons=dict(reasons)))
 
-    return Harness(provider).invoke(PROFILE_ANALYSIS_ROLE, "profile-analysis-dialogue-v2",
+    result = Harness(provider).invoke(PROFILE_ANALYSIS_ROLE, "profile-analysis-dialogue-v2",
                                     req.model_dump(mode="json"), parse)
+
+    candidates = {str(i): s.model_dump(mode="json") for i, s in enumerate(result.memorySignals)
+                  if s.inference and len(s.inference.supporting) == 2}
+    if not candidates:
+        return result
+
+    def review(raw: str) -> list[int]:
+        approved = extract_json(raw)["stable"]
+        if not isinstance(approved, list) or any(type(i) is not int or str(i) not in candidates for i in approved):
+            raise ValueError("Unexpected pattern review")
+        return approved
+
+    try:
+        result.stableIndices = Harness(provider).invoke(
+            PROFILE_ANALYSIS_ROLE, "profile-pattern-review-v1",
+            {**req.model_dump(mode="json"), "candidates": candidates}, review)
+        result.reviewStatus = "completed"
+    except Exception:
+        result.reviewStatus = "failed"
+        # A failed optional review must never elevate or discard the original clues.
+        result.stableIndices = []
+    return result

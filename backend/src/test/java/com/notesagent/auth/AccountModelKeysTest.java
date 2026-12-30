@@ -83,6 +83,54 @@ class AccountModelKeysTest {
                 .andExpect(jsonPath("$.configured").value(false));
     }
 
+    @Test
+    void endpointSwitchRequiresItsOwnKey() throws Exception {
+        var owner=UUID.randomUUID();
+        String authHeader=login(owner);
+        keys.save(owner,"deepseek-flash",true,FAKE_KEY);
+        String url="http://127.0.0.1:8317/v1";
+        assertThatThrownBy(()->keys.save(owner,"gpt",true,null,url,"light")).isInstanceOf(ApiException.class);
+        assertThat(keys.status(owner).enabled()).isTrue();
+        assertThatThrownBy(()->keys.save(owner,"gpt",true,FAKE_KEY,url+"/private","light")).isInstanceOf(ApiException.class);
+        mvc.perform(put(PATH).header("Authorization",authHeader).contentType(APPLICATION_JSON)
+                .content(mapper.writeValueAsString(Map.of("model","gpt-test","baseUrl",url,"enabled",true,
+                        "effort","light","apiKey","test-route-key"))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.routes.length()").value(2));
+        var headers=new HttpHeaders();
+        keys.forward(headers,owner);
+        assertThat(headers.getFirst("X-Account-Effort")).isEqualTo("light");
+        assertThat(headers.getFirst("X-Account-DeepSeek-Key")).isEqualTo("test-route-key");
+        keys.save(owner,"deepseek-flash",true,null);
+        var original=new HttpHeaders();
+        keys.forward(original,owner);
+        assertThat(original.getFirst("X-Account-DeepSeek-Key")).isEqualTo(FAKE_KEY);
+    }
+
+    @Test
+    void previewListsModelsWithoutSaving() throws Exception {
+        var server=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
+        String url="http://127.0.0.1:"+server.getAddress().getPort()+"/v1";
+        server.createContext("/v1/models",exchange->{
+            byte[] data="""
+                    {"data":[{"id":"gpt-fixture"}]}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200,data.length);
+            try(var body=exchange.getResponseBody()){body.write(data);}
+        });
+        server.start();
+        try {
+            org.springframework.test.util.ReflectionTestUtils.setField(keys,"endpoints",url);
+            var owner=UUID.randomUUID();
+            mvc.perform(post(PATH+"/test").header("Authorization",login(owner)).contentType(APPLICATION_JSON)
+                    .content(mapper.writeValueAsString(Map.of("model","preview","baseUrl",url,"enabled",false,"apiKey",FAKE_KEY))))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.models[0]").value("gpt-fixture"));
+            assertThat(keys.status(owner).configured()).isFalse();
+        } finally {
+            server.stop(0);
+            org.springframework.test.util.ReflectionTestUtils.setField(keys,"endpoints","");
+        }
+    }
+
     private String login(UUID owner) {
         String username = "acct-" + owner.toString().substring(0, 8);
         String password = "account-fixture-password";
