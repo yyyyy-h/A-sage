@@ -12,6 +12,8 @@ from typing import Callable, Protocol
 
 import httpx
 
+from .agent_loop import io_timeout, reserve_retry, model_start
+
 
 @dataclass(frozen=True)
 class Completion:
@@ -29,6 +31,17 @@ class LlmProvider(Protocol):
 
 class LlmUnavailable(RuntimeError):
     """网络/鉴权/限流等不可用情况。上层据此返回 unavailable。"""
+
+
+class InterruptedStream(LlmUnavailable):
+    """The upstream connection closed before the final event."""
+
+
+def transient(error: Exception) -> bool:
+    cause = error.__cause__ or error
+    if isinstance(cause, httpx.HTTPStatusError):
+        return cause.response.status_code in (502, 503, 504)
+    return isinstance(cause, (httpx.TransportError, InterruptedStream))
 
 
 class DeepSeekProvider:
@@ -97,7 +110,7 @@ class DeepSeekProvider:
                 f"{self.base_url}/chat/completions",
                 headers=self._headers(),
                 json=self._payload(system, user, stream=False, images=images),
-                timeout=self.timeout,
+                timeout=io_timeout(self.timeout),
             )
             response.raise_for_status()
             body = response.json()
@@ -115,9 +128,10 @@ class DeepSeekProvider:
         usage = {}
         try:
             with httpx.stream("POST", f"{self.base_url}/chat/completions", headers=self._headers(),
-                              json=payload, timeout=self.timeout) as response:
+                              json=payload, timeout=io_timeout(self.timeout)) as response:
                 response.raise_for_status()
                 for line in response.iter_lines():
+                    io_timeout(self.timeout)
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
@@ -128,6 +142,9 @@ class DeepSeekProvider:
                         raise LlmUnavailable("模型流式响应失败")
                     usage = event.get("usage") or usage
                     choices = event.get("choices") or []
+                    if choices and (choices[0].get("finish_reason") in ("length", "content_filter", "tool_calls")
+                                    or choices[0].get("delta", {}).get("tool_calls")):
+                        raise LlmUnavailable("模型输出不完整或工具格式不受支持")
                     if choices and on_reasoning:
                         reasoning = choices[0].get("delta", {}).get("reasoning_content")
                         if isinstance(reasoning, str) and reasoning:
@@ -137,7 +154,7 @@ class DeepSeekProvider:
                         on_delta(text)
         except (httpx.HTTPError, ValueError) as exc:
             raise LlmUnavailable("模型流式响应读取失败") from exc
-        raise LlmUnavailable("模型流式响应提前结束")
+        raise InterruptedStream("模型流式响应提前结束")
 
     @staticmethod
     def _completion(text: str, usage: dict) -> Completion:
@@ -152,6 +169,38 @@ class DeepSeekProvider:
 
 
 def call_model(provider: LlmProvider, system: str, user: str, *,
+               images: tuple[str, ...] = (), on_delta: Callable[[str], None] | None = None,
+               on_reasoning: Callable[[str], None] | None = None,
+               buffered: bool = False,
+               reset_private: Callable[[], bool] | None = None) -> Completion:
+    """Retry a transport failure only while output is private or still empty."""
+    delivered = False
+
+    def track(send):
+        def forward(fragment):
+            nonlocal delivered
+            delivered = True
+            send(fragment)
+        return forward if send else None
+
+    def attempt():
+        return _call_once(provider, system, user, images=images,
+                          on_delta=track(on_delta), on_reasoning=track(on_reasoning))
+
+    model_start()
+    while True:
+        try:
+            return attempt()
+        except LlmUnavailable as error:
+            if not transient(error):
+                raise
+            if delivered and not buffered and not (reset_private and reset_private()):
+                raise
+            if not reserve_retry():
+                raise
+
+
+def _call_once(provider: LlmProvider, system: str, user: str, *,
                images: tuple[str, ...] = (), on_delta: Callable[[str], None] | None = None,
                on_reasoning: Callable[[str], None] | None = None) -> Completion:
     """One model attempt. Only the output validator may request a repair."""

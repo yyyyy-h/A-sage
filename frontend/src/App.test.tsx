@@ -47,26 +47,45 @@ function mockFetch(handlers: Handler[]) {
 }
 
 describe('App（聊天式）', () => {
-  it('首页不预建对话，首次发送只提交一次', async () => {
-    window.history.replaceState(null, '', '/');
-    const mock = mockFetch([
-      ['GET', '/api/workspace/events', []],
-      ['GET', '/api/workspace/tasks', [{ title: '校对说明', status: 'todo', id: 't' }]],
-      ['GET', '/api/conversations/c1/messages', { items: [] }],
-      ['GET', '/api/conversations/c1', {}],
-      ['GET', '/api/conversations', { items: [] }],
-      ['POST', '/api/conversations/c1/messages', { id: 'm1' }],
-      ['POST', '/api/conversations/respond/stream', () => dialogueStream({ action: 'reply', answer: '第一条回复' })],
-      ['POST', '/api/conversations', { id: 'c1' }],
-    ]);
-    render(<App initialSession />);
-    expect(await screen.findByText('校对说明')).toBeVisible();
-    expect(mock.mock.calls.some(([,request]) => request?.method === 'POST')).toBe(false);
-    fireEvent.change(screen.getByLabelText('和 A-sage 对话'), { target: { value: '聊聊最近的事' } });
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByText('第一条回复')).toBeVisible();
-    expect(window.location.pathname).toBe('/chat/c1');
-    expect(mock.mock.calls.filter(([url]) => String(url).includes('respond/stream'))).toHaveLength(1);
+  it.each(['首页', '新对话'])('%s 在异步转场时只在发送后创建并提交一次', async (entry) => {
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'startViewTransition');
+    const transition = vi.fn((commit: () => void) => setTimeout(commit, 20));
+    Object.defineProperty(document, 'startViewTransition', { configurable: true, value: transition });
+    try {
+      window.history.replaceState(null, '', '/');
+      const mock = mockFetch([
+        ['GET', '/api/workspace/events', []],
+        ['GET', '/api/workspace/tasks', [{ title: '校对说明', status: 'todo', id: 't' }]],
+        ['GET', '/api/conversations/c1/messages', { items: [] }],
+        ['GET', '/api/conversations/c1', {}],
+        ['GET', '/api/conversations', { items: [{ id: 'old', title: '旧对话', updatedAt: new Date().toISOString() }] }],
+        ['POST', '/api/conversations/c1/messages', { id: 'm1' }],
+        ['POST', '/api/conversations/respond/stream', () => dialogueStream({ action: 'reply', answer: '第一条回复' })],
+        ['POST', '/api/conversations', { id: 'c1' }],
+      ]);
+      render(<App initialSession />);
+      expect(await screen.findByText('校对说明')).toBeVisible();
+      if (entry === '新对话') {
+        fireEvent.click(screen.getByRole('button', { name: '新对话' }));
+        await screen.findByLabelText('消息输入');
+        fireEvent.click(screen.getByRole('button', { name: '新对话' }));
+        expect(window.location.pathname).toBe('/chat/new');
+      }
+      const posts = () => mock.mock.calls.filter(([,request]) => request?.method === 'POST');
+      fireEvent.change(screen.getByLabelText(entry === '首页' ? '和 A-sage 对话' : '消息输入'),
+        { target: { value: '聊聊最近的事' } });
+      expect(posts()).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button', { name: '发送' }));
+      expect(await screen.findByText('第一条回复')).toBeVisible();
+      expect(transition).toHaveBeenCalled();
+      expect(window.location.pathname).toBe('/chat/c1');
+      expect(posts().filter(([url]) => url === '/api/conversations')).toHaveLength(1);
+      expect(posts().filter(([url]) => String(url).includes('respond/stream'))).toHaveLength(1);
+      expect(String(posts()[1][1]?.body)).toContain('聊聊最近的事');
+    } finally {
+      if (descriptor) Object.defineProperty(document, 'startViewTransition', descriptor);
+      else Reflect.deleteProperty(document, 'startViewTransition');
+    }
   });
 
   it('在标题区显示对话名称，并从右侧导航跳到某条提问', async () => {
@@ -752,9 +771,9 @@ describe('App（聊天式）', () => {
     expect(await screen.findByAltText('安排.png')).toBeVisible();
     fireEvent.click(screen.getByText('本轮上下文'));
     expect(screen.getByText('长期画像 3 条 · 近期状态 1 条')).toBeVisible();
-    const progress = screen.getByText('已完成处理').closest('details')!;
+    const progress = screen.getByText('处理记录').closest('details')!;
     expect(progress).not.toHaveAttribute('open');
-    fireEvent.click(within(progress).getByText('已完成处理'));
+    fireEvent.click(within(progress).getByText('处理记录'));
     expect(screen.getByText('组织回复')).toBeVisible();
     expect(within(progress).getByText('已载入 2 篇笔记')).toBeVisible();
     expect(within(progress).getByText('350 毫秒')).toBeVisible();
@@ -781,8 +800,8 @@ describe('App（聊天式）', () => {
   it('撤销按钮指向原操作，刷新历史后移除按钮', async () => {
     window.history.replaceState(null, '', '/chief-of-staff');
     let undone = false;
-    const item = { id: 'op1', question: '提交作业标记完成', answer: '已更新任务' };
-    const receipt = { id: 'op2', question: '撤销这次操作', answer: '已恢复任务', createdAt: new Date().toISOString() };
+    const item = { id: 'op1', outcome: 'APPLIED', progress: ['执行操作'], question: '提交作业标记完成', answer: '已更新任务' };
+    const receipt = { id: 'op2', outcome: 'UNDONE', progress: ['撤销'], question: '撤销这次操作', answer: '已恢复任务', createdAt: new Date().toISOString() };
     const calls = mockFetch([
       ['GET', '/api/conversations', { items: [] }],
       ['GET', '/api/workspace/task-suggestions', []],
@@ -797,6 +816,8 @@ describe('App（聊天式）', () => {
     fireEvent.click(screen.getByRole('button', { name: '展开对话' }));
     fireEvent.click(await screen.findByRole('button', { name: '撤销这次操作' }));
     expect(await screen.findByText('已恢复任务')).toBeVisible();
+    expect(await screen.findByText('已撤销')).toBeVisible();
+    expect(screen.getByText('已写入')).toBeVisible();
     await waitFor(() => expect(screen.queryByRole('button', { name: '撤销这次操作' })).toBeNull());
     const call = calls.mock.calls.find(([url, init]) => url === '/api/workspace/chief-chat' && init?.method === 'POST');
     expect(JSON.parse(String(call?.[1]?.body)).undoId).toBe('op1');

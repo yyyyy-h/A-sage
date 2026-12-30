@@ -86,7 +86,7 @@ export default function HomeView({ username, conversations, onStart, onNavigate,
       </div>
     </div>
     {failed && <small role="alert">未能开始对话，请重试。</small>}
-    <div className="home-brief">
+    <div className="home-brief" data-tilt>
       <section><button onClick={() => onNavigate('calendar')}><CalendarDays size={16}/>今日安排<ArrowUpRight size={15}/></button>
         {agenda?.map(e => <div key={e.id}><time>{e.allDay ? '全天' : new Date(e.startsAt) <= now ? '进行中' : e.startsAt.slice(11,16)}</time><span>{e.title}</span></div>)}
         {!agenda?.length && <small>{events === null ? '暂时无法读取日历' : events ? '今天余下的时间留给自己' : '正在读取日历…'}</small>}

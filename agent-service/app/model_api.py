@@ -54,8 +54,15 @@ def event_stream(run: Callable[[SimpleQueue], None]) -> StreamingResponse:
     def produce() -> None:
         try:
             run(events)
-        except Exception:
-            log.warning("Agent stream failed")
+        except Exception as exc:
+            # Record location only. Provider exceptions may contain credentials or prompts.
+            cause = exc.__cause__ or exc
+            trace = cause.__traceback__
+            while trace and trace.tb_next:
+                trace = trace.tb_next
+            log.warning("Agent stream failed type=%s cause=%s location=%s:%s",
+                        type(exc).__name__, type(cause).__name__,
+                        trace.tb_frame.f_code.co_name if trace else "-", trace.tb_lineno if trace else 0)
             events.put({"error": True})
         finally:
             events.put(None)
@@ -102,11 +109,16 @@ def complete(body: ModelRequest, request: Request):
     owner = request.headers.get("x-owner-id")
 
     def run(events):
-        if capability and body.workspace and usage is not None:
+        if body.workspace:
+            # A missing grant narrows capabilities, never bypasses the shared runtime.
             context = json.loads(body.user)
-            if context.get("memoryScope") != "CONVERSATION":
-                run_workspace(provider, body.system, context, events, owner, capability)
-                return
+            if not isinstance(context, dict):
+                raise ValueError("Invalid workspace input")
+            grant = None if context.get("memoryScope") == "CONVERSATION" else capability
+            run_workspace(provider, body.system, context, events, owner, grant,
+                          request.headers.get("x-workspace-write") if grant else None,
+                          graph_run=request.headers.get("x-graph-run"))
+            return
         result = invoke(lambda text: events.put({"delta": text}))
         events.put({"result": result})
 

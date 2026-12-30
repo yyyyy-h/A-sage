@@ -10,7 +10,10 @@ package com.notesagent.agent.llm;
 public interface LlmClient {
 
     interface ContextStream extends java.util.function.Consumer<String> {
+        default String graphHeader() { return null; }
+        default String writeCapability() { return null; }
         default String readCapability() { return null; }
+        default void disposition(String value) {}
         default void reading(String action) {}
         void context(int inputTokens, int window, int omitted, java.util.Map<String, Integer> sources);
     }

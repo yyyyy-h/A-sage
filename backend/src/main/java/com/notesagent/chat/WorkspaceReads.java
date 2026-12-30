@@ -1,5 +1,7 @@
 package com.notesagent.chat;
 
+import static com.notesagent.agent.AgentBudget.LIMITS;
+
 import com.notesagent.agent.ToolHarness;
 import com.notesagent.api.ApiException;
 import com.notesagent.tenant.TenantAwareJdbc;
@@ -32,10 +34,11 @@ public class WorkspaceReads {
             seen = EvidenceRefs.annotate(input);
         }
 
+        volatile java.util.function.Function<java.time.LocalDate, ChiefDayPlans.DayView> daySnapshot;
         final UUID key = UUID.randomUUID();
         final UUID owner;
         final ToolHarness tools;
-        final AtomicInteger remaining = new AtomicInteger(4);
+        final AtomicInteger remaining;
         final long start = System.nanoTime();
 
         final ZoneId zone;
@@ -46,11 +49,18 @@ public class WorkspaceReads {
             this.zone = zone;
             this.current = current;
             this.dialogue = dialogue;
+            this.remaining = new AtomicInteger(LIMITS.reads());
             this.owner = owner;
             this.tools = tools;
         }
 
-        @Override public void close() { active.remove(key, this); }
+        final UUID writeKey = UUID.randomUUID();
+        volatile java.util.function.BiFunction<String, UUID, Map<String,Object>> submit;
+        volatile int completed;
+        final Map<Integer, Submission> submissions = new java.util.HashMap<>();
+        record Submission(UUID id, String command, Map<String,Object> result) {}
+
+        @Override public synchronized void close() { active.remove(key, this); submit = null; }
     }
 
     Lease dialogue(UUID owner, ZoneId zone, UUID current) {
@@ -66,8 +76,40 @@ public class WorkspaceReads {
         return lease;
     }
 
+    @PostMapping("/internal/workspace/submit")
+    public Map<String,Object> submit(@RequestHeader("X-Workspace-Read") UUID key,
+                                     @RequestHeader("X-Workspace-Write") UUID writeKey,
+                                     @RequestHeader("X-Owner-Id") UUID owner,
+                                     @RequestHeader(value="X-Workspace-Step", required=false) Integer step,
+                                     @RequestHeader(value="X-Tool-Call", required=false) UUID callId,
+                                     @RequestBody String command) {
+        var lease = active.get(key);
+        if (lease == null || lease.dialogue || !lease.owner.equals(owner) || !lease.writeKey.equals(writeKey))
+            throw new ApiException(403, "WRITE_DENIED", "本轮未授权操作");
+        synchronized (lease) {
+            var action = lease.submit;
+            if (action == null || System.nanoTime() - lease.start >= LIMITS.seconds() * 1_000_000_000L)
+                throw new ApiException(403, "WRITE_DENIED", "操作已结束或过期");
+            int index = step == null ? 1 : step;
+            var prior = lease.submissions.get(index);
+            if (step != null && prior != null && java.util.Objects.equals(prior.id(),callId) && prior.command().equals(command)) return prior.result();
+            if (index != lease.completed + lease.submissions.size() + 1 || index > LIMITS.writes() || command.length() > 48000)
+                throw new ApiException(403, "WRITE_DENIED", "操作序号无效或超过预算");
+            if (index > lease.completed + 1 && !"APPLIED".equals(lease.submissions.get(index - 1).result().get("status")))
+                throw new ApiException(403, "WRITE_DENIED", "需要先处理上一步结果");
+            try {
+                var result = action.apply(command,callId);
+                lease.submissions.put(index, new Lease.Submission(callId,command, result));
+                return result;
+            } catch (RuntimeException failure) {
+                lease.submit = null;
+                throw failure;
+            }
+        }
+    }
+
     @PostMapping("/internal/workspace/read")
-    public Map<String,String> read(@RequestHeader("X-Workspace-Read") UUID key,
+    public Map<String,Object> read(@RequestHeader("X-Workspace-Read") UUID key,
                                    @RequestHeader("X-Owner-Id") UUID owner,
                                    @RequestBody WorkspaceAction action) {
         if (!action.query()) throw new ApiException(403, "READ_DENIED", "只允许查询");
@@ -77,15 +119,22 @@ public class WorkspaceReads {
             throw new ApiException(400, "INVALID_QUERY", "请核对查询条件");
         }
         var lease = require(key, owner, true);
-        String result = lease.tools.read(ToolHarness.Tool.WORKSPACE_QUERY,
-                () -> db.readInTenant(owner, sql -> action.list(sql, owner)));
-        return Map.of("result", result);
+        var matches = lease.tools.read(ToolHarness.Tool.WORKSPACE_QUERY,
+                () -> db.readInTenant(owner, sql -> action.matches(sql, owner)));
+        String result = action.describeMatches(matches);
+        // Bind the exact draft revision and calendar seen during this turn to the proposal.
+        if (lease.daySnapshot != null && action.action().equals("eventList") && action.from() != null
+                && (action.to() == null || action.to().equals(action.from())) && action.title() == null) {
+            var view = lease.daySnapshot.apply(action.from());
+            if (view != null) return Map.of("result", result, "count", matches.size(), "planningDay", action.from(), "dayView", view);
+        }
+        return Map.of("result", result, "count", matches.size());
     }
 
     private Lease require(UUID key, UUID owner, boolean workspace) {
         var lease = active.get(key);
         if (lease == null || !lease.owner.equals(owner) || (workspace && lease.dialogue)
-                || System.nanoTime() - lease.start >= 150_000_000_000L
+                || System.nanoTime() - lease.start >= LIMITS.seconds() * 1_000_000_000L
                 || lease.remaining.getAndDecrement() <= 0)
             throw new ApiException(403, "READ_DENIED", "当前查询未获授权");
         return lease;

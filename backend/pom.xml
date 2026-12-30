@@ -137,7 +137,7 @@
       <resource><directory>src/main/resources</directory></resource>
       <resource>
         <directory>../contracts</directory>
-        <includes><include>memory-equivalence.json</include></includes>
+        <includes><include>memory-equivalence.json</include><include>agent-budget.json</include></includes>
       </resource>
     </resources>
     <plugins>

@@ -1,3 +1,4 @@
+import { ExecutionTrace } from './ExecutionTrace';
 import { ContextReport } from '../components/ContextReport';
 import { api } from '../api/client';
 import type { Report } from './PlanningReview';
@@ -70,7 +71,13 @@ function ProposalCard({ proposal }: { proposal: ChiefProposal }) {
   </section>;
 }
 
-function ChiefProgress({ stages, active = false, writing = false }: {
+const outcomeLabels = {
+  ANSWER: '处理记录', QUESTION: '待你补充', PROPOSAL: '已生成方案', DRAFT: '草案已更新',
+  CONFIRM: '待确认', APPLIED: '已写入', UNDONE: '已撤销', UNCHANGED: '未改动', FAILED: '未执行',
+} satisfies Record<NonNullable<ChiefTurn['outcome']>, string>;
+
+function ChiefProgress({ traceId, onContinue, stages, outcome, active = false, writing = false }: {
+  traceId: string; onContinue?: () => void; outcome?: ChiefTurn['outcome'];
   stages: (ChiefStep | string)[]; active?: boolean; writing?: boolean;
 }) {
   const [startedAt] = useState(() => performance.now());
@@ -87,16 +94,17 @@ function ChiefProgress({ stages, active = false, writing = false }: {
   const duration = steps.every(step => step.elapsedMs != null)
     ? formatDuration(steps.reduce((sum, step) => sum + (step.elapsedMs ?? 0), 0)) : null;
   const showWriting = writing && steps.at(-1)?.label !== '输出正文';
-  const label = active ? '正在思考' : '已完成处理';
+  const label = active ? '正在思考' : outcomeLabels[outcome ?? 'ANSWER'];
   return (
     <><details className={`chief-chat-progress thinking-summary${active ? ' thinking-progress' : ''}`}
       open={active} data-active={active}>
       <summary>
-        {active ? <ThinkingIcon /> : <Check className="thinking-icon" aria-hidden="true" />}
+        {active ? <ThinkingIcon /> : (outcome === 'APPLIED' || outcome === 'UNDONE') && <Check className="thinking-icon" aria-hidden="true" />}
         <span className="chief-progress-label">{label}</span>
         <span className="thinking-elapsed">· {active ? `${elapsed} 秒` : duration ?? `${stages.length} 步`}</span>
       </summary>
       {active && <span className="chief-progress-announcement" role="status">{steps.at(-1)?.label ?? '正在准备本轮回复'}</span>}
+      <ExecutionTrace kind="chief" id={traceId} active={active} onContinue={onContinue} />
       <ProgressTimeline steps={steps} active={active} writing={showWriting} />
     </details>
     {report && typeof report !== 'string' && <ContextReport detail={report.detail} />}</>
@@ -318,7 +326,11 @@ export default function ChiefChat({ onReview, discussion, planDiscussion, onClea
               {turn.question}
             </div>
             <div className="chief-chat-answer">
-              {!!turn.progress?.length && <ChiefProgress stages={turn.progress} />}
+              {!!turn.progress?.length && <ChiefProgress traceId={turn.id} onContinue={blocked || input.trim() || turn.id !== turns.at(-1)?.id ? undefined : () => {
+                  setInput('请先核对上一轮已完成的操作，只继续剩余任务。');
+                  document.querySelector<HTMLTextAreaElement>('.chief-chat-input textarea')?.focus();
+                }} stages={turn.progress}
+                outcome={turn.pending && turn.id !== turns.at(-1)?.id ? 'ANSWER' : turn.outcome} />}
               <Markdown text={turn.answer} />
               {turn.pending && turn.id === turns.at(-1)?.id && <button type="button" className="ghost chief-chat-plan-action"
                 disabled={blocked || replying || !!input.trim() || attachments.length > 0}
@@ -353,7 +365,7 @@ export default function ChiefChat({ onReview, discussion, planDiscussion, onClea
           {pending && <article className="chief-chat-turn">
             <div className="chief-chat-question">{messageFiles(attachments)}{pending.text.replace(/^【复盘回应 [^】]+】/,'')}</div>
             <div className="chief-chat-answer">
-              <ChiefProgress stages={stages} active writing={!!preview} />
+              <ChiefProgress traceId={pending.id} stages={stages} active writing={!!preview} />
               {preview && <Markdown text={preview} />}
             </div>
           </article>}

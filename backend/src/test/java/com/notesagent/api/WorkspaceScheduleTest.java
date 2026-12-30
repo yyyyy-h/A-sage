@@ -32,10 +32,12 @@ import org.springframework.test.web.servlet.MockMvc;
 @SpringBootTest
 @AutoConfigureMockMvc
 class WorkspaceScheduleTest {
+    @Autowired com.notesagent.chat.AgentRuns runs;
     private static final String TASKS = "/api/workspace/tasks";
     private static final String EVENTS = "/api/workspace/events";
 
     @Autowired com.notesagent.chat.DailyReviewWorker worker;
+    @Autowired com.notesagent.chat.ChiefOfStaffChat chiefChat;
     @Autowired com.notesagent.tenant.TenantAwareJdbc db;
     @Autowired MockMvc mvc;
     @Autowired UserRepository users;
@@ -463,20 +465,25 @@ class WorkspaceScheduleTest {
                     .andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")));
         }
 
+        mvc.perform(get(chat + "/" + first).header("Authorization", mine))
+                .andExpect(jsonPath("$.running").value(false))
+                .andExpect(jsonPath("$.turn.id").value(first));
+        mvc.perform(get(chat + "/" + first).header("Authorization", other))
+                .andExpect(jsonPath("$.running").value(false))
+                .andExpect(jsonPath("$.turn").doesNotExist());
         mvc.perform(get(chat).header("Authorization", mine)).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].question").value("我习惯上午学习。"))
                 .andExpect(jsonPath("$[0].progress[0].text").value("整理对话上下文"))
-                .andExpect(jsonPath("$[0].progress[2].detail").value(org.hamcrest.Matchers.containsString("近期对话 0 轮")))
-                .andExpect(jsonPath("$[0].progress[3].text").value("组织回复"))
-                .andExpect(jsonPath("$[0].progress[3].elapsedMs").isNumber())
-                .andExpect(jsonPath("$[0].progress[4].text").value("输出正文"))
-                .andExpect(jsonPath("$[1].answer").value("Schedule a buffer."))
+                .andExpect(jsonPath("$[0].progress[2].text").value("组织回复"))
+                .andExpect(jsonPath("$[0].progress[2].elapsedMs").isNumber())
+                .andExpect(jsonPath("$[0].progress[3].text").value("输出正文"))
                 .andExpect(jsonPath("$[2]").doesNotExist());
         mvc.perform(get(chat).header("Authorization", other)).andExpect(status().isOk())
                 .andExpect(jsonPath("$").isEmpty());
         org.assertj.core.api.Assertions.assertThat(contexts).hasSize(2);
         org.assertj.core.api.Assertions.assertThat(json.readTree(contexts.get(1))
-                .at("/preferences/0/text").asText()).isEqualTo("我习惯上午学习");
+                .at("/recentConversation/0/question").asText()).isEqualTo("我习惯上午学习。");
+        assertThat(json.readTree(contexts.get(1)).path("memoryScope").asText()).isEqualTo("ON_DEMAND");
         org.assertj.core.api.Assertions.assertThat(contexts.get(1)).contains("我习惯上午学习。");
     }
 
@@ -542,6 +549,7 @@ class WorkspaceScheduleTest {
                 {"blocks":[{"start":"14:00","end":"14:30","title":"练习演示","kind":"task","taskId":null,"reason":""}],"deferred":[]}
                 """);
         mvc.perform(get(chat).header("Authorization", mine))
+                .andExpect(jsonPath("$[0].outcome").value("PROPOSAL"))
                 .andExpect(jsonPath("$[0].answer").value("安排如下"))
                 .andExpect(jsonPath("$[0].proposal.day").value(day.toString()))
                 .andExpect(jsonPath("$[0].proposal.contents.blocks[0].start").value("14:00"));
@@ -603,7 +611,8 @@ class WorkspaceScheduleTest {
                 "today", day.minusDays(1), "planDay", day, "zone", "UTC", "applyPlan", true, "proposalId", goodId));
         for (int i = 0; i < 2; i++) {
             var change = mvc.perform(post(chat).header("Authorization", mine).contentType(APPLICATION_JSON).content(scheduled)).andReturn();
-            mvc.perform(asyncDispatch(change)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")));
+            mvc.perform(asyncDispatch(change)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")))
+                    .andExpect(content().string(org.hamcrest.Matchers.containsString("\"outcome\":\"APPLIED\"")));
         }
         mvc.perform(get(base + zone).header("Authorization", mine))
                 .andExpect(jsonPath("$.draft.applied").value(true))
@@ -741,6 +750,13 @@ class WorkspaceScheduleTest {
     private void propose(String mine, java.time.LocalDate day, String id, String contents) throws Exception {
         doAnswer(call -> {
             java.util.function.Consumer<String> emit = call.getArgument(2);
+            var sink = (LlmClient.ContextStream) emit;
+            mvc.perform(post("/internal/workspace/read")
+                    .header("X-Workspace-Read", sink.readCapability()).header("X-Owner-Id", owners.get(mine))
+                    .contentType(APPLICATION_JSON).content(json.writeValueAsString(java.util.Map.of(
+                            "action","eventList","from",day.toString()))))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.planningDay").value(day.toString()))
+                    .andExpect(jsonPath("$.dayView.calendar").isArray());
             emit.accept("安排如下<sche");
             emit.accept("dule>" + json.writeValueAsString(java.util.Map.of("day", day.toString(),
                     contents.strip().startsWith("[") ? "changes" : "contents", json.readTree(contents))) + "</schedule>");
@@ -788,6 +804,163 @@ class WorkspaceScheduleTest {
     }
 
     @Test
+    void writeObservationIsBoundToTurnAndCanBeCheckedBeforeReply() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String mine = auth(owner);
+        doAnswer(call -> {
+            LlmClient.ContextStream sink = call.getArgument(2);
+            String writeKey = sink.writeCapability();
+            for (int i = 0; i < 3; i++) {
+                var result = mvc.perform(post("/internal/workspace/submit")
+                        .header("X-Workspace-Read", sink.readCapability()).header("X-Owner-Id", owner)
+                        .header("X-Workspace-Write", i == 0 ? UUID.randomUUID().toString() : writeKey)
+                        .contentType("text/plain;charset=UTF-8").content("""
+                            <schedule>{"intent":{"mode":"execute","evidence":"请帮我新增任务Essay，然后重新查询任务列表核对该任务是否存在。"},"tool":{"action":"taskAdd","title":"Essay"}}</schedule>
+                            """)).andExpect(status().is(i == 1 ? 200 : 403));
+                if (i == 1) result.andExpect(jsonPath("$.status").value("APPLIED"));
+            }
+            mvc.perform(post("/internal/workspace/read").header("X-Workspace-Read", sink.readCapability())
+                    .header("X-Owner-Id", owner).contentType(APPLICATION_JSON).content("""
+                        {"action":"taskList"}
+                        """)).andExpect(jsonPath("$.result").value(org.hamcrest.Matchers.containsString("Essay")));
+            sink.accept("核对完成");
+            return null;
+        }).when(model).streamComplete(anyString(),anyString(),any());
+        var request = mvc.perform(post("/api/workspace/chief-chat").header("Authorization",mine)
+                .contentType(APPLICATION_JSON).content(chiefMessage(UUID.randomUUID().toString(),"请帮我新增任务Essay，然后重新查询任务列表核对该任务是否存在。"))).andReturn();
+        mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")));
+        mvc.perform(get(TASKS).header("Authorization",mine)).andExpect(jsonPath("$.length()").value(1));
+        mvc.perform(get("/api/workspace/chief-chat").header("Authorization",mine))
+                .andExpect(jsonPath("$[0].answer").value(org.hamcrest.Matchers.containsString("核对完成")))
+                .andExpect(jsonPath("$[0].undoable").value(true));
+    }
+
+    @Test
+    void sequentialWritesShareUndoAndCompensateOnFailure() throws Exception {
+        for (boolean fail : java.util.List.of(false, true)) {
+            UUID owner = UUID.randomUUID();
+            String mine = auth(owner);
+            String text = "新增任务Essay，然后把Essay标为已完成";
+            var completed = new java.util.concurrent.atomic.AtomicBoolean();
+            doAnswer(call -> {
+                LlmClient.ContextStream sink = call.getArgument(2);
+                var ids = new java.util.HashMap<Integer,UUID>();
+                String lease = sink.graphHeader().split("/")[0];
+                for (int step : java.util.List.of(1, 1, 2)) {
+                    String tool = step == 1 ? "{\"action\":\"taskAdd\",\"title\":\"Essay\"}"
+                            : fail ? "{\"action\":\"invalid\"}"
+                            : "{\"action\":\"taskEdit\",\"title\":\"Essay\",\"status\":\"done\"}";
+                    String command = "<schedule>{\"intent\":{\"mode\":\"execute\",\"evidence\":\"" + text
+                            + "\"},\"tool\":" + tool + "}</schedule>";
+                    if (!ids.containsKey(step)) {
+                        UUID id = UUID.randomUUID();
+                        ids.put(step,id);
+                        String digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                                .digest(command.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                        mvc.perform(post("/internal/workspace/tool-call").header("X-Graph-Lease",lease)
+                                .contentType(APPLICATION_JSON).content(json.writeValueAsBytes(java.util.Map.of(
+                                        "id",id,"operation","submit","fingerprint",digest,"phase","begin"))))
+                                .andExpect(jsonPath("$.state").value("RUNNING"));
+                    }
+                    mvc.perform(post("/internal/workspace/submit").header("X-Tool-Call",ids.get(step))
+                            .header("X-Workspace-Read", sink.readCapability()).header("X-Owner-Id", owner)
+                            .header("X-Workspace-Write", sink.writeCapability()).header("X-Workspace-Step", step)
+                            .contentType("text/plain;charset=UTF-8").content(command))
+                            .andExpect(jsonPath("$.status").value(fail && step == 2 ? "ROLLED_BACK" : "APPLIED"));
+                    for (String phase : java.util.List.of("unknown","reconcile")) {
+                        mvc.perform(post("/internal/workspace/tool-call").header("X-Graph-Lease",lease)
+                                .contentType(APPLICATION_JSON).content(json.writeValueAsBytes(java.util.Map.of(
+                                        "id",ids.get(step),"phase",phase))))
+                                .andExpect(jsonPath("$.result.status").value(fail && step == 2 ? "ROLLED_BACK" : "APPLIED"));
+                    }
+                }
+                completed.set(true);
+                sink.accept("检查结束");
+                return null;
+            }).when(model).streamComplete(anyString(),anyString(),any());
+            var request = mvc.perform(post("/api/workspace/chief-chat").header("Authorization",mine)
+                    .contentType(APPLICATION_JSON).content(chiefMessage(UUID.randomUUID().toString(),text))).andReturn();
+            mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("event:done")));
+            assertThat(completed.get()).isTrue();
+            if (!fail) {
+                mvc.perform(get(TASKS).header("Authorization",mine)).andExpect(jsonPath("$.length()").value(1))
+                        .andExpect(jsonPath("$[0].status").value("done"));
+                var undo = mvc.perform(post("/api/workspace/chief-chat").header("Authorization",mine)
+                        .contentType(APPLICATION_JSON).content(chiefMessage(UUID.randomUUID().toString(),"撤销"))).andReturn();
+                mvc.perform(asyncDispatch(undo)).andExpect(content().string(org.hamcrest.Matchers.containsString("UNDONE")));
+            }
+            mvc.perform(get(TASKS).header("Authorization",mine)).andExpect(jsonPath("$").isEmpty());
+        }
+    }
+
+    @Test
+    void resumeAfterModelProcessLossContinuesFromCommittedStep() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String mine = auth(owner);
+        String text = "新增任务Essay，然后把Essay标为已完成";
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var done = new java.util.concurrent.CountDownLatch(1);
+        doAnswer(call -> {
+            LlmClient.ContextStream sink = call.getArgument(2);
+            int step = calls.incrementAndGet();
+            if (step == 2) {
+                var state = json.readTree((String)call.getArgument(1));
+                assertThat(state.path("completedOperations").size()).isEqualTo(1);
+                assertThat(state.path("previousReceipt").asText()).contains("Essay");
+            }
+            String tool = step == 1 ? "{\"action\":\"taskAdd\",\"title\":\"Essay\"}"
+                    : "{\"action\":\"taskEdit\",\"title\":\"Essay\",\"status\":\"done\"}";
+            String command = "<schedule>{\"intent\":{\"mode\":\"execute\",\"evidence\":\"" + text
+                    + "\"},\"tool\":" + tool + "}</schedule>";
+            mvc.perform(post("/internal/workspace/submit")
+                    .header("X-Workspace-Read", sink.readCapability()).header("X-Owner-Id", owner)
+                    .header("X-Workspace-Write", sink.writeCapability()).header("X-Workspace-Step", step)
+                    .contentType("text/plain;charset=UTF-8").content(command))
+                    .andExpect(jsonPath("$.status").value("APPLIED"));
+            if (step == 1) throw new com.notesagent.agent.llm.LlmUnavailableException("stream lost");
+            sink.accept("续跑核对完成");
+            done.countDown();
+            return null;
+        }).when(model).streamComplete(anyString(),anyString(),any());
+        var id = UUID.randomUUID();
+        var request = mvc.perform(post("/api/workspace/chief-chat").header("Authorization",mine)
+                .contentType(APPLICATION_JSON).content(chiefMessage(id.toString(),text))).andReturn();
+        mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("CHIEF_CHAT_BUSY")));
+        assertThat(chiefChat.recover(owner,id).running()).isTrue();
+        db.inTenant(owner,sql -> sql.update("update app.agent_runs set expires=now()-interval '1 second' where kind='chief' and owner_id=?",owner));
+        runs.recoverExpired();
+        assertThat(done.await(8, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        for (int i=0; i<80 && chiefChat.recover(owner,id).running(); i++) Thread.sleep(50);
+        assertThat(chiefChat.recover(owner,id).turn().answer()).contains("续跑核对完成");
+        assertThat(calls.get()).isEqualTo(2);
+        mvc.perform(get(TASKS).header("Authorization",mine)).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].status").value("done"));
+    }
+
+    @Test
+    void committedReceiptSurvivesModelDisconnect() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String mine = auth(owner);
+        doAnswer(call -> {
+            LlmClient.ContextStream sink = call.getArgument(2);
+            mvc.perform(post("/internal/workspace/submit")
+                    .header("X-Workspace-Read", sink.readCapability()).header("X-Owner-Id", owner)
+                    .header("X-Workspace-Write", sink.writeCapability())
+                    .contentType("text/plain;charset=UTF-8").content("""
+                        <schedule>{"intent":{"mode":"execute","evidence":"请帮我新增任务Essay"},"tool":{"action":"taskAdd","title":"Essay"}}</schedule>
+                        """)).andExpect(jsonPath("$.status").value("APPLIED"));
+            throw new IllegalStateException("lost stream");
+        }).when(model).streamComplete(anyString(),anyString(),any());
+        String body = chiefMessage(UUID.randomUUID().toString(),"请帮我新增任务Essay");
+        for (int i = 0; i < 2; i++) {
+            var request = mvc.perform(post("/api/workspace/chief-chat").header("Authorization",mine)
+                    .contentType(APPLICATION_JSON).content(body)).andReturn();
+            mvc.perform(asyncDispatch(request)).andExpect(content().string(org.hamcrest.Matchers.containsString("APPLIED")));
+        }
+        mvc.perform(get(TASKS).header("Authorization",mine)).andExpect(jsonPath("$.length()").value(1));
+    }
+
+    @Test
     void workspaceReadsExpireWithTheTurnAndCannotWrite() throws Exception {
         UUID owner = UUID.randomUUID();
         String mine = auth(owner);
@@ -802,10 +975,10 @@ class WorkspaceScheduleTest {
             mvc.perform(post(path).header("X-Workspace-Read", key.get()).header("X-Owner-Id", owner)
                     .contentType(APPLICATION_JSON).content("{\"action\":\"undo\"}"))
                     .andExpect(status().isForbidden());
-            for (int i = 0; i < 5; i++) {
+            for (int i = 0; i <= 40; i++) {
                 mvc.perform(post(path).header("X-Workspace-Read", key.get()).header("X-Owner-Id", owner)
                         .contentType(APPLICATION_JSON).content("{\"action\":\"taskList\"}"))
-                        .andExpect(status().is(i < 4 ? 200 : 403));
+                        .andExpect(status().is(i < 40 ? 200 : 403));
             }
             sink.accept("查询结束");
             return null;
@@ -901,6 +1074,14 @@ class WorkspaceScheduleTest {
     private String command(String mine, String action, String text) throws Exception {
         doAnswer(call -> {
             java.util.function.Consumer<String> emit = call.getArgument(2);
+            if (java.util.Set.of("eventList", "taskList").contains(json.readTree(action).path("action").asText())) {
+                var sink = (LlmClient.ContextStream) emit;
+                var result = mvc.perform(post("/internal/workspace/read")
+                        .header("X-Workspace-Read", sink.readCapability()).header("X-Owner-Id", owners.get(mine))
+                        .contentType(APPLICATION_JSON).content(action)).andExpect(status().isOk()).andReturn();
+                sink.accept(json.readTree(result.getResponse().getContentAsByteArray()).get("result").asText());
+                return null;
+            }
             String field = action.stripLeading().startsWith("[") ? "tools" : "tool";
             String intent = json.writeValueAsString(java.util.Map.of("mode","execute","evidence",text));
             emit.accept("<schedule>{\"intent\":" + intent + ",\"" + field + "\":" + action + "}</schedule>");
@@ -998,6 +1179,8 @@ class WorkspaceScheduleTest {
         return json.writeValueAsString(java.util.Map.of("id", id, "text", text, "today", "2026-12-09"));
     }
 
+    private final java.util.Map<String, UUID> owners = new java.util.HashMap<>();
+
     private String auth() throws Exception {
         return auth(UUID.randomUUID());
     }
@@ -1009,6 +1192,8 @@ class WorkspaceScheduleTest {
         var response = mvc.perform(post("/api/auth/login").contentType(APPLICATION_JSON)
                 .content(json.writeValueAsString(java.util.Map.of("username", username, "password", password))))
                 .andExpect(status().isOk()).andReturn();
-        return "Bearer " + json.readTree(response.getResponse().getContentAsString()).get("token").asText();
+        String token = "Bearer " + json.readTree(response.getResponse().getContentAsString()).get("token").asText();
+        owners.put(token, owner);
+        return token;
     }
 }

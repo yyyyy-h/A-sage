@@ -1,5 +1,7 @@
 package com.notesagent.agent.llm;
 
+import static com.notesagent.agent.AgentBudget.LIMITS;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.auth.AccountModelKeys;
@@ -33,7 +35,7 @@ public class AgentModelClient implements LlmClient {
         this.mapper = mapper;
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(5));
-        factory.setReadTimeout(Duration.ofSeconds(props.getTimeoutSeconds() + 5L));
+        factory.setReadTimeout(Duration.ofSeconds(Math.max(props.getTimeoutSeconds() + 5L, LIMITS.seconds() + 30L)));
         client = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
     }
 
@@ -60,8 +62,12 @@ public class AgentModelClient implements LlmClient {
     @Override
     public void streamComplete(String system, String user, Consumer<String> onDelta) {
         var call = request(system, user, true, onDelta instanceof ContextStream);
+        if (onDelta instanceof ContextStream sink && sink.graphHeader() != null)
+            call.header("X-Graph-Run", sink.graphHeader());
         if (onDelta instanceof ContextStream sink && sink.readCapability() != null)
             call.header("X-Workspace-Read", sink.readCapability());
+        if (onDelta instanceof ContextStream sink && sink.writeCapability() != null)
+            call.header("X-Workspace-Write", sink.writeCapability());
         try {
             call.exchange((request, response) -> {
                 if (!response.getStatusCode().is2xxSuccessful()) throw new IOException();
@@ -74,8 +80,9 @@ public class AgentModelClient implements LlmClient {
                         sink.reading(event.path("reading").asText());
                         continue;
                     }
-                    if (event.path("result").isObject() && received) {
+                    if (event.path("result").isObject() && (received || event.path("result").path("observedSubmission").asBoolean(false))) {
                         var result = event.path("result");
+                        if (onDelta instanceof ContextStream sink) sink.disposition(result.path("disposition").asText());
                         var usage = result.path("context");
                         if (onDelta instanceof ContextStream sink && usage.isObject()) {
                             var sources = new java.util.HashMap<String, Integer>();

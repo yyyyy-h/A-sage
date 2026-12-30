@@ -10,7 +10,7 @@ const night = ['#f0c78b','#ceb6ff','#ffafcb','#87e2c6','#7fdced','#ffc299','#9dc
 const day = ['#97651f','#74549f','#a44267','#297963','#18778b','#ad5932','#376692'];
 const fmt = (n:number) => Number(n.toFixed(2));
 
-export function dimensions(index:ProfileIndex) {
+export function dimensions(index: ProfileIndex) {
   return index.dimensions.map(d => {
     const ids = new Set(d.topics.flatMap(t=>[...t.confirmed,...t.pending]));
     const total = d.topics.reduce((n,t)=>n+levels[t.understanding.level],0);
@@ -31,11 +31,18 @@ export default function ProfileGalaxy({index,entries,onLocate}:Props) {
   const [held,setHeld]=useState(false);
   const [locked,setLocked]=useState(false);
   const [paused,setPaused]=useState(()=>window.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false);
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const sync = () => setPaused(!!media?.matches);
+    media?.addEventListener?.('change', sync);
+    return () => media?.removeEventListener?.('change', sync);
+  }, []);
   const [dark,setDark]=useState(false);
   const compare=held||locked;
   const palette=dark?night:day;
-  const active=hover>=0?hover:selected;
   const section=data[selected];
+  const active=section ? selected : hover;
+  const focused=section && !compare ? selected : -1;
   const [topic,setTopic]=useState<string>();
   function select(i:number,name?:string) {
     setSelected(i);setTopic(name);setHover(-1);
@@ -46,7 +53,7 @@ export default function ProfileGalaxy({index,entries,onLocate}:Props) {
     sky.current=scene;
     return ()=>scene?.destroy();
   },[data]);
-  useEffect(()=>sky.current?.update(active,paused,compare,dark,palette),[data,active,paused,compare,dark,palette]);
+  useEffect(()=>sky.current?.update(active,paused,compare,dark,palette,focused),[data,active,paused,compare,dark,palette,focused]);
   useEffect(()=>{
     const clear=()=>setHeld(false);
     function key(e:KeyboardEvent) {
@@ -96,7 +103,8 @@ export default function ProfileGalaxy({index,entries,onLocate}:Props) {
           const pos=(r:number)=>({...style(i),left:(50+Math.sin(angle)*r)+'%',top:(50-Math.cos(angle)*r)+'%'});
           const events={onPointerEnter:()=>{if(!pointer.current?.moved)setHover(i);},onPointerLeave:()=>setHover(-1),
             onFocus:()=>setHover(i),onBlur:()=>setHover(-1)};
-          return <div key={d.key} className="pg-group" data-dim={active>=0&&!focus} data-focus={focus}>
+          return <div key={d.key} className="pg-group" style={style(i)} data-dim={!compare && active>=0 && !focus}
+            data-focus={focus}>
             <button className="pg-label" style={pos(39)} {...events} onClick={()=>select(i)}
               aria-pressed={selected===i} aria-label={d.label+'，'+d.count+' 条记忆，理解深度 '+fmt(d.depth)+' / 4'}>
               {d.label}<span className="pg-readout"><span className="pg-meter">{[0,1,2,3].map(k=>

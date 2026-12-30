@@ -31,6 +31,11 @@ public class ChiefOfStaffChatController {
         return chat.history(TenantContext.require());
     }
 
+    @GetMapping("/{id}")
+    public ChiefOfStaffChat.Recovery recover(@PathVariable UUID id) {
+        return chat.recover(TenantContext.require(), id);
+    }
+
     @PostMapping(produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter send(@Valid @RequestBody Message input) {
         return chat.stream(TenantContext.require(), input.id(), input.text(), input.suggestionId(), input.today(), input.planDay(), input.zone(), input.updatePlan(), input.applyPlan(), input.proposalId(), input.undoId(),

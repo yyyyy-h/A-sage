@@ -4,7 +4,7 @@ import json
 import re
 from typing import Callable
 
-_CHANGE = re.compile(r'\s*(?:```(?:json)?\s*)?\{\s*"change"\s*:\s*')
+_FIRST = re.compile(r'\s*(?:```(?:json)?\s*)?\{\s*"([a-zA-Z]+)"\s*:\s*')
 _FIELD = re.compile(r'\s*,\s*"([a-zA-Z]+)"\s*:\s*')
 _SPECIAL = re.compile(r'["\\]')
 _REPLY_CHANGES = ("intent", "tension", "core_confusion", "progress", "new_topic")
@@ -20,7 +20,7 @@ class ReplyStream:
         self.on_stage = on_stage
         self.emit = emit
         self.pending = ""
-        self.checked_change = False
+        self.opened = False
         self.started = False
         self.closed = False
         self.visible = False
@@ -64,17 +64,17 @@ class ReplyStream:
 
     def _find_answer(self) -> bool:
         while not self.closed:
-            match = (_FIELD if self.checked_change else _CHANGE).match(self.pending)
+            match = (_FIELD if self.opened else _FIRST).match(self.pending)
             if not match or match.end() == len(self.pending):
                 self.closed = len(self.pending) > 8192
                 return False
-            field = match[1] if self.checked_change else "change"
+            field = match[1]
             if field == "answer":
                 self.started = self.pending[match.end()] == '"'
                 self.closed = not self.started
                 self.pending = self.pending[match.end() + 1:]
                 return self.started
-            if self.checked_change and field not in _REPLY_METADATA:
+            if field != "change" and field not in _REPLY_METADATA:
                 self.closed = True
                 break
             try:
@@ -88,11 +88,11 @@ class ReplyStream:
                 self.closed = value is not None and (
                     not isinstance(value, dict) or value.get("kind") not in _REPLY_CHANGES
                 )
-                self.checked_change = True
             elif field == "approach" and self.on_stage and isinstance(value, str) and len(value) <= 180:
                 if summary := " ".join(value.split()):
                     self.on_stage("approach:" + summary)
             self.pending = self.pending[end:]
+            self.opened = True
         return False
 
     def reset(self) -> None:

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { getUserMemory, keepPreviousMemory, listNotebooks, saveUserMemory, type MemoryEntry } from '../api/client';
+import { dimensions } from './ProfileGalaxy';
 import ProfileView from './ProfileView';
 
 vi.mock('./RecentSituation', () => ({ default: () => null }));
@@ -58,4 +59,19 @@ it('七维图可切换对比并从主题定位到原始记忆', async () => {
   const panel = within(galaxy).getByRole('complementary');
   fireEvent.click(within(panel).getByText(old.content));
   await waitFor(() => expect(document.activeElement?.id).toBe('memory-old'));
+});
+
+it('同一维度内记忆去重，跨维度仍各自统计', () => {
+  const topic = {
+    name: '写作', confirmed: ['old'], pending: ['next'], needsCheck: [] as string[],
+    sourceCount: 2, lastObserved: next.observedOn,
+    understanding: { level: 'FACT' as const, basisId: 'old', repeated: false, reason: false, boundary: false, disputed: false },
+  };
+  const index = { dimensions: [
+    { key: 'a', label: '行为与习惯', topics: [topic, topic] },
+    { key: 'b', label: '现实处境', topics: [topic] },
+    { key: 'c', label: '人际关系', topics: [{ ...topic, confirmed: [] }] },
+  ], unclassified: [] };
+  expect(dimensions(index).map(d => d.count)).toEqual([2, 2, 1]);
+  expect(dimensions(index)[0].depth).toBe(1);
 });

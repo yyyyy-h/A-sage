@@ -1,5 +1,7 @@
 package com.notesagent.agent;
 
+import static com.notesagent.agent.AgentBudget.LIMITS;
+
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -31,6 +33,15 @@ public final class ToolHarness {
     private final AtomicBoolean writeStarted = new AtomicBoolean();
 
     public ToolHarness(Scope scope) { this.scope = scope; }
+
+    private final Set<Object> commands = new java.util.HashSet<>();
+
+    /** Bind one single-use permission guard to each distinct authorized command. */
+    public synchronized ToolHarness nextCommand(Object command) {
+        if (scope != Scope.CHIEF || command == null || commands.size() >= LIMITS.writes() || !commands.add(command))
+            throw new SecurityException("Duplicate or unauthorized operation");
+        return new ToolHarness(scope);
+    }
 
     /** Never retry a handler, even on failure. A batch is one transactional write. */
     public <T> T execute(Tool tool, Permission permission, Supplier<T> handler) {

@@ -213,7 +213,11 @@ export async function readEventStream(response: Response, onEvent: (event: strin
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        buffer += decoder.decode();
+        if (buffer.trim()) handleBlock(buffer, onEvent);
+        break;
+      }
       buffer += decoder.decode(value, { stream: true });
 
       let boundary = /\r?\n\r?\n/.exec(buffer);

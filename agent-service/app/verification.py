@@ -1,5 +1,6 @@
 """Turn-local verification for both chat entry points. No additional personal data is stored."""
 import json
+from .agent_loop import advise
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -60,6 +61,7 @@ def finish_after_reads(context, reason, finish, fallback, *, chief=False):
 
 
 def verification(context, remaining, *, chief=False, stopped=None):
+    advise(context)
     context["remainingReads" if chief else "remaining_reads"] = remaining
     observations = context.get("workspaceObservations" if chief else "context_results", [])
     history = context.get("recentConversation" if chief else "recent", [])

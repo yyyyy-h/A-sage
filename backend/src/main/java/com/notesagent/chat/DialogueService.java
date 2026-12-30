@@ -1,5 +1,7 @@
 package com.notesagent.chat;
 
+import static com.notesagent.agent.AgentBudget.LIMITS;
+
 import com.notesagent.auth.AccountModelKeys;
 import com.notesagent.study.StudyDataAccess;
 import com.notesagent.api.StudyDataController;
@@ -68,7 +70,7 @@ public class DialogueService {
         this.enabled = enabled && !token.isBlank();
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(3));
-        factory.setReadTimeout(Duration.ofSeconds(timeout * 6L + 10));
+        factory.setReadTimeout(Duration.ofSeconds(Math.max(timeout * 6L + 10, LIMITS.seconds() + 30L)));
         client = RestClient.builder().baseUrl(baseUrl).requestFactory(factory)
                 .defaultHeaders(headers -> headers.setBearerAuth(token)).build();
     }
@@ -83,7 +85,7 @@ public class DialogueService {
 
     public Map<String, Object> respond(UUID conversation, String text, String timeZone, NodeModel nodeModel) {
         return respond(TenantContext.require(), conversation, text, timeZone, null, null,
-                mapper.valueToTree(nodeModel), null);
+                mapper.valueToTree(nodeModel), null, Runnable::run, null);
     }
 
     public SseEmitter stream(UUID conversation, String text, String timeZone, NodeModel nodeModel) {
@@ -93,7 +95,7 @@ public class DialogueService {
             emitter.send("ready", Map.of());
             var reply = respond(owner, conversation, text, timeZone,
                     stage -> emitter.send("stage", stage), null, mapper.valueToTree(nodeModel),
-                    emitter.preview());
+                    emitter.preview(), Runnable::run, null);
             emitter.send("done", reply);
         });
     }
@@ -101,7 +103,13 @@ public class DialogueService {
     Map<String, Object> respondToMessage(UUID owner, UUID conversation, UUID message,
                                          String text, String timeZone, Consumer<String> progress, JsonNode nodeModel,
                                          Consumer<String> preview) {
-        return respond(owner, conversation, text, timeZone, progress, message, nodeModel, preview);
+        return respondToMessage(owner, conversation, message, text, timeZone, progress, nodeModel, preview, Runnable::run, null);
+    }
+
+    Map<String, Object> respondToMessage(UUID owner, UUID conversation, UUID message,
+                                         String text, String timeZone, Consumer<String> progress, JsonNode nodeModel,
+                                         Consumer<String> preview, Consumer<Runnable> defer, String graphHeader) {
+        return respond(owner, conversation, text, timeZone, progress, message, nodeModel, preview, defer, graphHeader);
     }
 
     void enqueueProfileAnalysis(UUID owner, UUID message, java.time.LocalDate observedOn) {
@@ -115,7 +123,7 @@ public class DialogueService {
 
     private Map<String, Object> respond(UUID owner, UUID conversation,
                                         String text, String timeZone, Consumer<String> progress, UUID messageId,
-                                        JsonNode nodeModel, Consumer<String> preview) {
+                                        JsonNode nodeModel, Consumer<String> preview, Consumer<Runnable> defer, String graphHeader) {
         long startedAt = System.nanoTime();
         if (!enabled) throw unavailable();
         List<ConversationRepository.Message> messages = List.of();
@@ -223,6 +231,7 @@ public class DialogueService {
             var request = client.post().uri(endpoint + (progress == null ? "" : "/stream"))
                     .header("X-Owner-Id", owner.toString())
                     .headers(headers -> accountKeys.forward(headers, owner));
+            if (graphHeader != null) request.header("X-Graph-Run", graphHeader);
             if (grant != null) request.header(StudyDataController.CAPABILITY, grant.token());
             if (context != null) request.header("X-Workspace-Read", context.key.toString());
             if (documents != null) request.header(LibraryAccess.HEADER, documents.token());
@@ -264,6 +273,7 @@ public class DialogueService {
         if (conversation != null) {
             var meta = mapper.createObjectNode().put("dialogueRequestId", requestId.toString());
             meta.put("replyReadyMs", replyReadyMs);
+            if (messageId != null) meta.put("traceId", messageId.toString());
             UUID nextScope = response.path("resetNode").asBoolean() ? requestId : nodeScope;
             if (nextScope != null) meta.put("nodeScope", nextScope.toString());
             meta.set("discussion", discussion);
@@ -278,9 +288,12 @@ public class DialogueService {
             }
             if (response.path("nodeContext").isObject()) meta.set("nodeContext", response.path("nodeContext"));
             if (response.path("resetNode").asBoolean()) meta.put("resetNode", true);
-            if (!conversations.appendDialogueMessage(owner, conversation, checkpoint, UUID.randomUUID(), answer, meta::toString)) {
-                throw ApiException.conflict("DIALOGUE_STATE_CHANGED", "对话状态已更新，请重试这条消息。");
-            }
+            UUID expected = checkpoint;
+            defer.accept(() -> {
+                if (!conversations.appendDialogueMessage(owner, conversation, expected, UUID.randomUUID(), answer, meta::toString)) {
+                    throw ApiException.conflict("DIALOGUE_STATE_CHANGED", "对话状态已更新，请重试这条消息。");
+                }
+            });
         }
         var result = new LinkedHashMap<String, Object>(Map.of(
                 "action", "reply", "answer", answer, "requestId", requestId.toString(), "usage", usage,

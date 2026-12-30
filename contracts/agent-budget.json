@@ -1,0 +1,9 @@
+{
+  "rounds": 50,
+  "reads": 40,
+  "writes": 20,
+  "calls": 50,
+  "seconds": 600,
+  "retries": 3,
+  "stalls": 3
+}

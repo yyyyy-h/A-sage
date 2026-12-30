@@ -2,11 +2,70 @@
   --motion-fast: 140ms;
   --motion-enter: 190ms;
   --motion-ease: cubic-bezier(.2, .75, .25, 1);
+  /* 页面级转场用更长、更"落定"的曲线；短交互仍用 fast/enter 保持干脆 */
+  --motion-slow: 320ms;
+  --motion-settle: cubic-bezier(.22, 1, .36, 1);
+}
+
+/* 视差变量由目标元素各自持有，不向下继承（parallax.ts 每一帧只改这些元素自身）。
+   早先写在 :root 上靠继承分发，指针一动就会让整页所有节点重算样式，
+   画像页节点多、又有星系 canvas 持续绘制，帧率会被明显拖低。 */
+@property --pointer-x {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+@property --pointer-y {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+/* 卡片高光位置（相对卡片左上角的长度），设卡片上、由 ::after 继承；
+   高光层是固定尺寸的柔光片，移动只改 transform，不再每帧重画径向渐变。 */
+@property --glow-x {
+  syntax: "<length-percentage>";
+  inherits: true;
+  initial-value: 50%;
+}
+@property --glow-y {
+  syntax: "<length-percentage>";
+  inherits: true;
+  initial-value: 50%;
+}
+
+/* ------------------------------------------------------------------
+ * View Transitions：路由切换时由 App.navigate 调用 startViewTransition。
+ * 不支持的浏览器直接跳过；reduced-motion 下不做任何动画。
+ *
+ * · 旧页不消失，只轻微变暗、上移，留在底层当背景；
+ * · 新页用 normal 混合从下方淡入盖上去（Chromium 默认 plus-lighter 会发白）。
+ * 之前一版用 --motion-settle 做透明度曲线，前半段就冲到 80% 以上，
+ * 看起来仍像“闪一下”；改用均匀的 --motion-ease 才能看清淡入淡出。
+ * ------------------------------------------------------------------ */
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-old(root) {
+    animation: vt-old 300ms var(--motion-ease) both;
+  }
+  ::view-transition-new(root) {
+    mix-blend-mode: normal;
+    animation: vt-new 320ms var(--motion-ease) both;
+  }
+
+  @keyframes vt-old {
+    to { opacity: .5; transform: translateY(-4px) scale(.995); }
+  }
+  @keyframes vt-new {
+    from { opacity: 0; transform: translateY(10px) scale(.998); }
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .main-pane > :not(.topbar) {
-    animation: ui-fade-in var(--motion-enter) var(--motion-ease);
+  /* 路由内容由 View Transition 负责淡入淡出；只有不支持 VT 的浏览器才保留旧的挂载淡入，
+     否则 :active-view-transition 结束后规则恢复、动画重跑，会多闪一下。 */
+  @supports not (view-transition-name: none) {
+    .main-pane > :not(.topbar) {
+      animation: ui-fade-in var(--motion-enter) var(--motion-ease);
+    }
   }
 
   dialog[open] {
@@ -42,6 +101,137 @@
   }
   :is(.graph-node, .g-edge) {
     transition: opacity var(--motion-fast) ease;
+  }
+
+  /* ----------------------------------------------------------------
+   * 指针视差：parallax.ts 把指针位置写到每个目标元素自身的
+   * --pointer-x/y（-1..1，@property inherits:false），命中卡片的
+   * --glow-x/y（像素）。只改这几个元素，不牵动整页样式。
+   * transform 走合成层，不触发重排。
+   * ---------------------------------------------------------------- */
+  .sage-home h1,
+  .sage-home p {
+    transform: translate3d(
+      calc(var(--pointer-x, 0) * -4px),
+      calc(var(--pointer-y, 0) * -3px),
+      0
+    );
+    transition: transform 420ms var(--motion-ease);
+    will-change: transform;
+  }
+  .sage-home .home-input {
+    transform: translate3d(
+      calc(var(--pointer-x, 0) * 3px),
+      calc(var(--pointer-y, 0) * 2px),
+      0
+    );
+    transition: transform 420ms var(--motion-ease), box-shadow .25s, border-color .25s;
+    will-change: transform;
+  }
+
+  /* 带 data-tilt 的卡片：随指针轻微 3D 倾斜 + 跟随高光。
+     高光是一块 480×360 的固定柔光层，只靠 transform 跟随指针（合成器搬运），
+     不用改 background-position，避免悬停时每帧重画渐变。 */
+  [data-tilt] {
+    position: relative;
+    overflow: hidden;
+    transform: perspective(900px)
+      rotateX(calc(var(--pointer-y, 0) * -2.4deg))
+      rotateY(calc(var(--pointer-x, 0) * 3deg));
+    transition: transform 380ms var(--motion-ease), box-shadow 380ms var(--motion-ease);
+    will-change: transform;
+  }
+  [data-tilt]::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 480px;
+    height: 360px;
+    z-index: 1;
+    pointer-events: none;
+    background: radial-gradient(
+      closest-side,
+      light-dark(#ffffffb0, #9dc7ff26),
+      transparent
+    );
+    transform: translate3d(
+      calc(var(--glow-x, 50%) - 240px),
+      calc(var(--glow-y, 50%) - 180px),
+      0
+    );
+    opacity: 0;
+    transition: opacity 300ms ease;
+    mix-blend-mode: soft-light;
+    will-change: transform, opacity;
+  }
+  [data-tilt]:hover::after {
+    opacity: 1;
+  }
+  [data-tilt]:hover {
+    box-shadow: 0 12px 34px light-dark(#273d5e1a, #00000066);
+  }
+
+  /* ----------------------------------------------------------------
+   * 流式回复：正文按块渐显，末尾挂一枚呼吸光标。
+   * 块动画挂在 Markdown 的顶层元素上，纯 opacity，不改变文档流。
+   * ---------------------------------------------------------------- */
+  .streaming-reply > * {
+    animation: stream-block var(--motion-enter) var(--motion-ease) both;
+  }
+  .streaming-reply::after {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 1.05em;
+    margin-inline-start: 3px;
+    vertical-align: -0.16em;
+    border-radius: 2px;
+    background: var(--accent);
+    animation: stream-caret 1.05s ease-in-out infinite;
+  }
+  @keyframes stream-block {
+    from { opacity: 0; transform: translateY(5px); }
+  }
+  @keyframes stream-caret {
+    0%, 45% { opacity: .85; }
+    55%, 100% { opacity: .18; }
+  }
+
+  /* ----------------------------------------------------------------
+   * 处理阶段：当前步骤的圆点放大并带一圈呼吸光环；
+   * 思考图标的两条轨道线描边缓慢游走。
+   * ---------------------------------------------------------------- */
+  .thinking-steps li.is-active::before {
+    animation: step-breathe 1.4s ease-in-out infinite;
+  }
+  @keyframes step-breathe {
+    0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 34%, transparent); }
+    50% { box-shadow: 0 0 0 4px transparent; }
+  }
+
+  .thinking-progress .thinking-ring {
+    stroke-dasharray: 84;
+    stroke-dashoffset: 84;
+    animation: ring-trace 2.2s var(--motion-settle) infinite;
+  }
+  @keyframes ring-trace {
+    0% { stroke-dashoffset: 84; opacity: .35; }
+    55%, 100% { stroke-dashoffset: 0; opacity: 1; }
+  }
+}
+
+/* 触摸设备与 reduced-motion 下不参与视差 */
+@media (any-hover: none), (prefers-reduced-motion: reduce) {
+  .sage-home h1,
+  .sage-home p,
+  .sage-home .home-input,
+  [data-tilt] {
+    transform: none !important;
+    transition: none;
+  }
+  [data-tilt]::after {
+    display: none;
   }
 }
 

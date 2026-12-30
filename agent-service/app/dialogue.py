@@ -11,7 +11,7 @@ from .contract import (DeclaredTerm, LearningIntent, LearningPreferences, Mechan
                        RecentTurn, ReturnPoint, TeachingTask)
 from .context_search import ContextSearch
 from .verification import Clarification, finish_after_reads, verification
-from .agent_loop import Finish, Read, run_loop
+from .agent_loop import Finish, Read, run_loop, pause_summary
 from .harness import Harness, Invocation
 from .provider import LlmProvider
 from .prompts import GENERAL_VERSION, NODE_VERSION
@@ -83,6 +83,7 @@ class FirstLesson(BaseModel):
 
 
 class DialogueRequest(BaseModel):
+    graph_run: str | None = Field(default=None, exclude=True, repr=False)
     general: bool = Field(default=False, exclude=True)
     text: str = Field(min_length=1, max_length=5000)
     recent: list[DialogueTurn | RecentTurn] = Field(default_factory=list)
@@ -428,7 +429,7 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
             # The first-turn example must not compete with actual tool results.
             context.pop("memory_lookup", None)
             context["can_search_web"] = False
-            return
+            return info["status"] if rows else "empty"
         if isinstance(reply, (LibrarySearch, LibraryRead)):
             tool = "search_library" if isinstance(reply, LibrarySearch) else "read_library"
             result, info = harness.execute_tool(tool, lambda: library.lookup(tool, reply))
@@ -436,7 +437,7 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
             context.setdefault("library_results", []).append(result)
             context["can_use_library"] = library.remaining > 0
             context["can_search_web"] = False
-            return
+            return info["status"] if info["used"] else "empty"
         context["can_search_web"] = False
         if isinstance(reply, WebLookup):
             found, trace = harness.execute_tool("web_search", lambda: web_search(reply.web_search))
@@ -445,7 +446,7 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
             context["web_results"] = {"status": trace["status"], "results": [item.model_dump() for item in hits]}
             web_refs.extend(WebReference(title=item.title, url=item.url) for item in hits)
             if request.general:
-                return
+                return trace["status"]
         context.update(can_search_notes=False, can_search_personal_notes=False, can_lookup_prerequisite=False)
         if isinstance(reply, WebLookup):
             return
@@ -458,7 +459,7 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
                 context["note_pages"] = {"status": info["status"],
                                          "notes": pages.model_dump(mode="json")["notes"] if pages else []}
             context["can_read_notes"] = False
-            return
+            return context["note_pages"]["status"] if context["note_pages"]["notes"] else "empty"
         if isinstance(reply, NoteLookup):
             data, trace = harness.execute_tool("search_notes", lambda: note_search(reply.searchNotes))
             if isinstance(reply.searchNotes, NoteQuery):
@@ -487,6 +488,7 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
             context["note_search"]["range"] = lookup
         note_ids = {item.noteId for item in materials if item.noteId}
         context["can_read_notes"] = bool(note_read and isinstance(reply, NoteLookup) and note_ids)
+        return trace["status"] if trace["used"] else "empty"
 
     def decide(remaining):
         if request.general:
@@ -497,10 +499,12 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
         options = {"images": tuple(library.images)} if library is not None else {}
         reply = harness.invoke("node", version, context, parser, memory_trace=memory_trace, **options)
         if isinstance(reply, (ContextSearch, LibrarySearch, LibraryRead, NoteLookup, NoteReadLookup, PrerequisiteLookup, WebLookup)):
-            return Read(type(reply).__name__ + reply.model_dump_json(), lambda: observe(reply))
+            return Read(type(reply).__name__ + reply.model_dump_json(), lambda: observe(reply), type(reply).__name__)
         return Finish(reply)
 
     def stop(reason):
+        if request.general and reason in ("stalled","limit","timeout"):
+            return ConversationReply(answer={"stalled":"连续多次查询没有新结果。","limit":"已达到本轮执行上限。","timeout":"本轮执行已超时。"}[reason] + "已保留执行记录，可以补充线索后继续。")
         if not request.general:
             raise ValueError("Tool loop stopped: " + reason)
         def finish(final):
@@ -517,7 +521,7 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
         return finish_after_reads(context, reason, finish, lambda why: ConversationReply(
             answer=message[why] + "。请缩小查询范围后再试。"))
 
-    reply = run_loop(decide, stop, max_reads=8)
+    reply = run_loop(decide, stop, graph_run=request.graph_run)
     references = [{"noteId": item.noteId, "title": item.source} for item in materials if item.noteId]
     if isinstance(data, NoteData) and isinstance(reply, ConversationReply):
         chosen = {str(note) for note in reply.memoryNoteIds}

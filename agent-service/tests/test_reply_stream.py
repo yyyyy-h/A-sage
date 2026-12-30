@@ -18,6 +18,32 @@ def test_stream_decodes_only_public_text_across_chunk_boundaries():
     assert events[-1] is None
 
 
+def test_answer_first_object_streams_without_a_change_field():
+    events = []
+    stream = ReplyStream(events.append)
+    raw = json.dumps({"answer": '先说结论，\n再补充 "依据"。', "local": {"confusion": "内部字段不出现"}}, ensure_ascii=False)
+    for char in raw:
+        stream.feed(char)
+    assert "".join(events) == '先说结论，\n再补充 "依据"。'
+
+
+def test_metadata_before_answer_streams_and_keeps_approach_stage():
+    events = []
+    stream = ReplyStream(events.append, events.append)
+    raw = json.dumps({"approach": "先核对资料", "answer": "结论如下"}, ensure_ascii=False)
+    for char in raw:
+        stream.feed(char)
+    assert "".join(item for item in events if not item.startswith("approach:")) == "结论如下"
+    assert "approach:先核对资料" in events
+
+
+def test_answer_after_unknown_first_field_is_not_exposed():
+    events = []
+    stream = ReplyStream(events.append)
+    stream.feed('{"web_search":{"answer":"query"}}')
+    assert events == []
+
+
 def test_nested_reply_like_fields_in_tools_are_not_eagerly_exposed():
     events = []
     stream = ReplyStream(events.append)

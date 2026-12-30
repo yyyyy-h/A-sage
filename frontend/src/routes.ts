@@ -1,9 +1,10 @@
 import type { RailView } from './components/AppRail';
 
-export type AppRoute = { view: RailView; id: string | null; page?: number; folder?: string };
+export type AppRoute = { view: RailView; draft?: boolean; id: string | null; page?: number; folder?: string };
 
 export function readRoute(): AppRoute {
   const path = window.location.pathname.replace(/\/$/, '');
+  if (path === '/chat/new') return { view: 'chat', id: null, draft: true };
   if (!path) return { view: 'home', id: null };
   const detail = /^\/(chat|notes)(?:\/([a-zA-Z0-9_-]+))?$/.exec(path);
   if (detail) return { view: detail[1] === 'chat' ? 'chat' : 'notes', id: detail[2] ?? null };
@@ -22,7 +23,8 @@ export function readRoute(): AppRoute {
   return { view: 'chat', id: null };
 }
 
-export function routePath({ view, id, page, folder }: AppRoute): string {
+export function routePath({ view, draft, id, page, folder }: AppRoute): string {
+  if (view === 'chat' && draft) return '/chat/new';
   if (view === 'home') return '/';
   const detail = id === null ? `/${view}` : `/${view}/${encodeURIComponent(id)}`;
   if (view !== 'library') return detail;

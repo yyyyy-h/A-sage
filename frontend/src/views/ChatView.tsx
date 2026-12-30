@@ -1,3 +1,4 @@
+import { ExecutionTrace } from './ExecutionTrace';
 import { ContextReport } from '../components/ContextReport';
 import { ThinkingIcon, ProgressTimeline, formatDuration } from '../components/ProgressTimeline';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -56,7 +57,7 @@ function restoredLibraryReferences(value: unknown): LibraryReference[] {
 }
 
 type Msg =
-  | { id: number; kind: 'agent'; text: string; meta?: string; references?: NoteReference[];
+  | { id: number; kind: 'agent'; text: string; traceId?: string; meta?: string; references?: NoteReference[];
       webReferences?: WebReference[]; webStatus?: string; libraryReferences?: LibraryReference[];
       diagram?: TeachingDiagram; progress?: DialogueProgress; usage?: HarnessCall[] }
   | { id: number; kind: 'user'; text: string; attachments?: Attachment[] }
@@ -140,8 +141,8 @@ function DialogueTimeline({ stages, active = false, writing = false }: {
   }))} />;
 }
 
-function ThinkingMessage({ label, stages = [], startedAt, children, reasoning }: {
-  label: string; stages?: DialogueProgressEvent[]; startedAt?: number; children?: ReactNode; reasoning?: string;
+function ThinkingMessage({ traceId, label, stages = [], startedAt, children, reasoning }: {
+  traceId?: string; label: string; stages?: DialogueProgressEvent[]; startedAt?: number; children?: ReactNode; reasoning?: string;
 }) {
   const [mountedAt] = useState(() => performance.now());
   const [now, setNow] = useState(mountedAt);
@@ -163,6 +164,7 @@ function ThinkingMessage({ label, stages = [], startedAt, children, reasoning }:
             </span>
           </summary>
           {reasoning && <details className="model-reasoning" open={children === undefined}><summary>模型思考过程</summary><p>{reasoning}</p></details>}
+          <ExecutionTrace kind="dialogue" id={traceId} active />
           <DialogueTimeline stages={stages} active writing={children !== undefined} />
         </details>
         {children}
@@ -219,12 +221,13 @@ function dialogueTimings(calls: HarnessCall[]) {
   });
 }
 
-function CompletedProgress({ progress, usage = [] }: { progress: DialogueProgress; usage?: HarnessCall[] }) {
+function CompletedProgress({ traceId, onContinue, progress, usage = [] }: { traceId?: string; onContinue?: () => void; progress: DialogueProgress; usage?: HarnessCall[] }) {
   const timings = dialogueTimings(usage);
   const stages = timings.length ? progress.stages.filter(event => event.startsWith('context:') || event.startsWith('approach:')) : progress.stages;
   return (
     <details className="thinking-summary">
       <summary><Check className="thinking-icon" aria-hidden="true" />已完成处理 · {formatDuration(progress.elapsedMs)}</summary>
+      <ExecutionTrace kind="dialogue" id={traceId} onContinue={onContinue} />
       {progress.reasoning && <div className="model-reasoning"><p>{progress.reasoning}</p></div>}
       {progress.approach && !progress.stages.includes(`approach:${progress.approach}`) && <p className="thinking-approach">{progress.approach}</p>}
       {(timings.length > 0 || progress.receivedMs !== undefined || progress.firstTextMs !== undefined) && (
@@ -276,7 +279,10 @@ function readWebReferences(value: unknown): WebReference[] | undefined {
   });
 }
 
+export type OpeningMessage = { text: string; attachments: LibraryFile[] };
+
 export default function ChatView({
+  onStart,
   opening, onOpeningConsumed,
   conversationId,
   submittedTurns,
@@ -287,7 +293,8 @@ export default function ChatView({
   onOpenNote,
   onOpenLibrary,
 }: {
-  opening?: string;
+  opening?: OpeningMessage;
+  onStart: (text: string, attachments: LibraryFile[]) => Promise<void>;
   onOpeningConsumed?: () => void;
   conversationId: string | null;
   submittedTurns: Set<string>;
@@ -299,12 +306,12 @@ export default function ChatView({
   onOpenLibrary: (id: string, page?: number) => void;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
-  const [input, setInput] = useState(opening ?? '');
+  const [input, setInput] = useState(opening?.text ?? '');
   const pendingOpening = useRef(opening);
   const [nodeModel, setNodeModel] = useState(readNodeModel);
   const [composerOptionsOpen, setComposerOptionsOpen] = useState(false);
   const [attachmentPicker, setAttachmentPicker] = useState(false);
-  const [attachments, setAttachments] = useState<LibraryFile[]>([]);
+  const [attachments, setAttachments] = useState<LibraryFile[]>(opening?.attachments ?? []);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [attachmentError, setAttachmentError] = useState('');
   const attachmentInput = useRef<HTMLInputElement>(null);
@@ -318,6 +325,7 @@ export default function ChatView({
     || (conversationId !== null && submittedTurns.has(conversationId));
   const busy = sending || recoveringTurn;
   const [busyLabel, setBusyLabel] = useState<string>();
+  const [traceId, setTraceId] = useState<string>();
   const [liveStages, setLiveStages] = useState<DialogueProgressEvent[]>([]);
   const [reasoning, setReasoning] = useState('');
   const reasoningText = useRef('');
@@ -385,6 +393,7 @@ export default function ChatView({
     }
     let active = true;
     let timer: number | undefined;
+    let restoreFailures = 0;
     const taskClocks = new Map<string, number>();
     async function restore(id: string, initial: boolean) {
       let keepWatching = submittedTurns.has(id);
@@ -438,6 +447,7 @@ export default function ChatView({
             restored.push({
               id: n,
               kind: 'agent',
+              traceId: typeof meta?.traceId === 'string' ? meta.traceId : undefined,
               text: row.content,
               meta: typeof meta?.meta === 'string' ? meta.meta
                 : (meta?.toolTrace as { tool?: unknown; status?: unknown } | undefined)?.tool === 'search_notes'
@@ -465,16 +475,20 @@ export default function ChatView({
           }
         }
         seq.current = Math.max(seq.current, n);
+        restoreFailures = 0;
         setMsgs(restored);
         setRestoreError(null);
 
       } catch (cause) {
         if (active) setRestoreError(cause instanceof Error ? cause.message : String(cause));
-        keepWatching ||= !initial;
+        restoreFailures++;
+        keepWatching = restoreFailures <= 5 && (!(cause instanceof ApiRequestError)
+          || cause.status >= 500 || cause.status === 408);
       } finally {
         if (active) {
           setRestoring(false);
-          if (keepWatching) timer = window.setTimeout(() => void restore(id, false), 1200);
+          if (keepWatching) timer = window.setTimeout(() => void restore(id, initial && restoreFailures > 0),
+            Math.min(9600, 1200 * 2 ** Math.max(0, restoreFailures - 1)));
         }
       }
     }
@@ -547,7 +561,7 @@ export default function ChatView({
       setAttachmentError('请等当前文件上传完成后再添加。');
       return;
     }
-    if (!conversationId || restoring || busy) {
+    if (restoring || busy) {
       setAttachmentError('请等对话准备好后再添加文件。');
       return;
     }
@@ -643,7 +657,7 @@ export default function ChatView({
 
   useEffect(() => {
     if (!pendingOpening.current || restoring) return;
-    const text = pendingOpening.current;
+    const { text } = pendingOpening.current;
     pendingOpening.current = undefined;
     onOpeningConsumed?.();
     if (!restoreError && !msgs.length && input === text) void send();
@@ -652,7 +666,19 @@ export default function ChatView({
   async function send() {
     const text = input.trim() || (attachments.length ? '请阅读我附上的文件，并概括主要内容。' : '');
     if (text === '' || busy || restoring || uploadingAttachments
-        || attachments.some((file) => file.status !== 'ready') || (attachments.length && !conversationId)) {
+        || attachments.some((file) => file.status !== 'ready')) {
+      return;
+    }
+    if (!conversationId) {
+      setBusy(true);
+      setAttachmentError('');
+      try {
+        await onStart(text, attachments);
+      } catch {
+        setAttachmentError('暂时无法创建对话，请重试。');
+      } finally {
+        setBusy(false);
+      }
       return;
     }
     const sentAt = performance.now();
@@ -662,8 +688,7 @@ export default function ChatView({
     setAttachments([]);
     setAttachmentError('');
     setComposerOptionsOpen(false);
-    const tracked = conversationId !== null;
-    if (tracked) submittedTurns.add(conversationId);
+    submittedTurns.add(conversationId);
     const userId = nextId();
     const libraryAttachments = attachments.map(({ id, name }) => ({ id, name }));
     setMsgs((prev) => [...prev, { id: userId, kind: 'user', text, attachments: libraryAttachments }]);
@@ -673,6 +698,7 @@ export default function ChatView({
     try {
       const saved = await savedUserTurn;
       sourceMessageId = saved?.id;
+      setTraceId(sourceMessageId);
       if (libraryAttachments.length && sourceMessageId === undefined) {
         setMsgs((previous) => previous.filter((message) => message.id !== userId));
         setInput(input);
@@ -697,7 +723,8 @@ export default function ChatView({
       }, updateReasoning);
       const thinking = reasoningText.current;
       finishPreview();
-      if (tracked) submittedTurns.delete(conversationId);
+      setTraceId(undefined);
+      submittedTurns.delete(conversationId);
       const receivedAt = performance.now();
       const usage = recordUsage(result.usage);
       setLiveStages([]);
@@ -723,7 +750,7 @@ export default function ChatView({
         const meta = result.meta ?? (result.toolTrace?.tool === 'search_notes'
           ? noteLookupStatus(result.toolTrace.status) : undefined);
         setMsgs((prev) => [...prev, {
-          id, kind: 'agent', text: result.answer, progress, usage, references: result.materialReferences, meta,
+          id, kind: 'agent', traceId: sourceMessageId, text: result.answer, progress, usage, references: result.materialReferences, meta,
           libraryReferences: result.libraryReferences,
           webReferences: readWebReferences(result.webReferences), webStatus: webLookupStatus(result.toolTrace),
         }]);
@@ -750,7 +777,8 @@ export default function ChatView({
         say('system', `出错了：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
       }
     } finally {
-      if (tracked) submittedTurns.delete(conversationId);
+      setTraceId(undefined);
+      submittedTurns.delete(conversationId);
       setBusy(false);
       setBusyLabel(undefined);
       setLiveStages([]);
@@ -773,6 +801,7 @@ export default function ChatView({
     } catch {
       // Reconcile against the server even if the stream ended before the task.
     } finally {
+      setTraceId(undefined);
       submittedTurns.delete(conversationId);
       finishPreview();
       setBusy(false);
@@ -786,7 +815,7 @@ export default function ChatView({
   const streamingReply = preview.trim() ? (
     <>
       {revisingPreview && <p className="msg-meta" role="status">正在校订，下面是上一稿预览</p>}
-      <div aria-busy="true"><Markdown text={preview} /></div>
+      <div className="streaming-reply" aria-busy="true"><Markdown text={preview} /></div>
     </>
   ) : undefined;
   const hasPendingMessage = msgs.some((m) => (m.kind === 'system' && m.pending)
@@ -828,7 +857,7 @@ export default function ChatView({
         {msgs.map((m) => {
           if (m.kind === 'task') {
             if (m.state === 'running') {
-              return <ThinkingMessage reasoning={reasoning} key={m.id} label={m.detail} startedAt={m.startedAt} stages={m.stages}>
+              return <ThinkingMessage traceId={m.messageId} reasoning={reasoning} key={m.id} label={m.detail} startedAt={m.startedAt} stages={m.stages}>
                 {streamingReply}
               </ThinkingMessage>;
             }
@@ -879,7 +908,7 @@ export default function ChatView({
             );
           }
           if (m.kind === 'system' && m.pending) {
-            return <ThinkingMessage reasoning={reasoning} key={m.id} label={m.text} stages={liveStages}>
+            return <ThinkingMessage traceId={traceId} reasoning={reasoning} key={m.id} label={m.text} stages={liveStages}>
               {streamingReply}
             </ThinkingMessage>;
           }
@@ -889,7 +918,10 @@ export default function ChatView({
                 <div className="avatar">{m.kind === 'agent' ? 'A' : '你'}</div>
               )}
               <div className={`msg-body ${m.kind === 'system' && m.tone !== undefined ? `tone-${m.tone}` : ''}`}>
-                {m.kind === 'agent' && m.progress !== undefined && <CompletedProgress progress={m.progress} usage={m.usage} />}
+                {m.kind === 'agent' && m.progress !== undefined && <CompletedProgress traceId={m.traceId} onContinue={busy || input.trim() || m !== msgs.at(-1) ? undefined : () => {
+                  setInput('请结合上一轮的进度，继续完成剩余任务。');
+                  composerRef.current?.focus();
+                }} progress={m.progress} usage={m.usage} />}
                 {m.kind === 'agent' && <ContextReport calls={m.usage} />}
                 {m.kind === 'system' ? (
                   <div className="msg-system">{m.text}</div>
@@ -960,7 +992,7 @@ export default function ChatView({
           );
         })}
         {(sending || streamingReply) && !hasPendingMessage && (
-          <ThinkingMessage reasoning={reasoning} label={busyLabel ?? thinkingLabel} stages={liveStages}>{streamingReply}</ThinkingMessage>
+          <ThinkingMessage traceId={traceId} reasoning={reasoning} label={busyLabel ?? thinkingLabel} stages={liveStages}>{streamingReply}</ThinkingMessage>
         )}
       </div>
 
@@ -1010,11 +1042,11 @@ export default function ChatView({
             </button>
             {composerOptionsOpen && (
               <div className="chat-options-panel" role="group" aria-label="对话操作">
-                <button type="button" disabled={!conversationId || uploadingAttachments || attachments.length >= 6}
+                <button type="button" disabled={restoring || uploadingAttachments || attachments.length >= 6}
                   onClick={() => { setComposerOptionsOpen(false); attachmentInput.current?.click(); }}>
                   <ComposerIcon kind="attach" />上传并附加文件
                 </button>
-                <button type="button" disabled={!conversationId || uploadingAttachments || attachments.length >= 6}
+                <button type="button" disabled={restoring || uploadingAttachments || attachments.length >= 6}
                   onClick={() => { setComposerOptionsOpen(false); setAttachmentPicker(true); }}>
                   <ComposerIcon kind="library" />从知识库选择
                 </button>

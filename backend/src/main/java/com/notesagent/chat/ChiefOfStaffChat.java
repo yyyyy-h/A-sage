@@ -1,5 +1,9 @@
 package com.notesagent.chat;
 
+import static com.notesagent.agent.AgentBudget.LIMITS;
+
+import com.notesagent.chat.WorkspaceCommand.Outcome;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.agent.ToolHarness;
 import com.notesagent.agent.ToolHarness.Tool;
@@ -26,7 +30,14 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @Service
-public class ChiefOfStaffChat {
+public class ChiefOfStaffChat implements AgentRuns.Handler {
+    record Request(String text, UUID suggestion, LocalDate today, LocalDate planDay, String zone, List<UUID> files) {}
+    public String kind() { return "chief"; }
+
+    public void resume(AgentRuns.Run run, TurnHarness emitter) throws IOException {
+        execute(run,emitter);
+    }
+
     private static final String TURN_FIELDS = """
             select id, question, answer, suggestion_title, created_at, progress, proposal, attachments, pending_write is not null as pending, exists(select 1 from app.chief_changes c where c.owner_id=chief_of_staff_turns.owner_id and c.turn_id=chief_of_staff_turns.id) as undoable
             """;
@@ -47,7 +58,14 @@ public class ChiefOfStaffChat {
         }
     }
 
-    public record Turn(UUID id, String question, String answer, String suggestionTitle, Instant createdAt, List<Step> progress, Proposal proposal, List<Attachment> attachments, boolean undoable, boolean pending) {}
+    public record Turn(UUID id, String question, String answer, String suggestionTitle, Instant createdAt, List<Step> progress, Proposal proposal, List<Attachment> attachments, boolean undoable, boolean pending) {
+        @com.fasterxml.jackson.annotation.JsonProperty
+        public Outcome outcome() {
+            if (pending) return Outcome.CONFIRM;
+            if (proposal != null) return Outcome.PROPOSAL;
+            return progress.isEmpty() ? null : progress.getLast().outcome();
+        }
+    }
 
     private final WorkspaceReads reads;
     private final ChiefOfStaff chief;
@@ -57,10 +75,21 @@ public class ChiefOfStaffChat {
     private final ObjectProvider<LlmClient> models;
     private final ObjectMapper mapper;
     private final String prompt;
-    private final Set<UUID> running = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, UUID> running = new ConcurrentHashMap<>();
 
-    public ChiefOfStaffChat(WorkspaceReads reads, ChiefOfStaff chief, ChiefDayPlans plans, LibraryFiles library, TenantAwareJdbc db, ObjectProvider<LlmClient> models, ObjectMapper mapper)
+    private final AgentRuns runs;
+
+    public record Recovery(boolean running, Turn turn) {}
+
+    public Recovery recover(UUID owner, UUID id) {
+        if (id.equals(running.get(owner)) || runs.active(owner,id,kind())) return new Recovery(true, null);
+        var saved = db.readInTenant(owner, sql -> sql.query(SELECT + " and id = ?", turnRow, owner, id));
+        return new Recovery(false, saved.isEmpty() ? null : saved.getFirst());
+    }
+
+    public ChiefOfStaffChat(AgentRuns runs, WorkspaceReads reads, ChiefOfStaff chief, ChiefDayPlans plans, LibraryFiles library, TenantAwareJdbc db, ObjectProvider<LlmClient> models, ObjectMapper mapper)
             throws IOException {
+        this.runs = runs;
         this.reads = reads;
         this.chief = chief;
         this.plans = plans;
@@ -80,27 +109,86 @@ public class ChiefOfStaffChat {
         if ((updatePlan || applyPlan) && planDay == null) {
             throw new ApiException(400, "CHIEF_PLAN_DAY", "请先选择要更新的日期");
         }
-        if (!running.add(owner)) throw new ApiException(409, "CHIEF_CHAT_BUSY", "幕僚长正在回复上一条消息");
-        return TurnHarness.start(owner, mapper, 180_000L, "CHIEF_CHAT_UNAVAILABLE",
-                "幕僚长暂时无法回复，请稍后重试。", () -> running.remove(owner), emitter -> {
-            emitter.send("ready", Map.of());
-            Turn turn = answer(owner, id, question.strip(), suggestionId, today, planDay, zone, updatePlan, applyPlan, proposalId, undoId, attachmentIds, emitter);
+        if (runs.active(owner,null,kind()) || running.putIfAbsent(owner, id) != null) throw new ApiException(409, "CHIEF_CHAT_BUSY", "幕僚长正在回复上一条消息");
+        return TurnHarness.start(owner, mapper, (LIMITS.seconds() + 60L) * 1000, "CHIEF_CHAT_UNAVAILABLE",
+                "幕僚长暂时无法回复，请稍后重试。", () -> running.remove(owner, id), emitter -> {
+            boolean direct = updatePlan || applyPlan || undoId != null || question.strip().matches("确认执行 [0-9a-f]{8}")
+                    || Set.of("撤销", "撤销上一步", "撤销上一次操作", "撤销刚才的操作").contains(question.strip());
+            var run = direct ? null : runs.begin(new AgentRuns.Key(owner,id,kind()),
+                    new Request(question.strip(),suggestionId,today,planDay,zone,attachmentIds), new ApiException(409,"CHIEF_CHAT_BUSY","幕僚长正在恢复上一轮操作"));
+            Turn turn;
+            if (run == null) {
+                emitter.send("ready", Map.of());
+                turn = answer(owner, id, question.strip(), suggestionId, today, planDay, zone, updatePlan, applyPlan,
+                        proposalId, undoId, attachmentIds, emitter, null);
+            } else {
+                turn = execute(run, emitter);
+            }
             emitter.send("done", turn);
         });
     }
 
+    private Turn execute(AgentRuns.Run run, TurnHarness emitter) throws IOException {
+        return runs.track(run, () -> executeTracked(run,emitter));
+    }
+
+    private Turn executeTracked(AgentRuns.Run run, TurnHarness emitter) throws IOException {
+        var owner = run.key().owner();
+        var req = mapper.convertValue(run.request(),Request.class);
+        boolean release = true;
+        try {
+            emitter.send("ready",Map.of());
+            if (run.exhausted())
+                return interrupted(run, emitter);
+            return answer(owner,run.key().id(),req.text(),req.suggestion(),req.today(),req.planDay(),req.zone(),
+                    false,false,null,null,req.files(),emitter,run);
+        } catch (com.notesagent.agent.llm.LlmUnavailableException disconnected) {
+            if (run.attempts() >= 3) return interrupted(run, emitter);
+            release = false;
+            throw new ApiException(409,"CHIEF_CHAT_BUSY","服务中断，正在等待恢复。");
+        } finally {
+            if (release) runs.finish(run);
+        }
+    }
+
+    private Turn interrupted(AgentRuns.Run run, TurnHarness emitter) {
+        var owner = run.key().owner();
+        var id = run.key().id();
+        return db.inTenant(owner,sql -> {
+            runs.lock(sql,run);
+            var turns = sql.query(SELECT + " and id=?",turnRow,owner,id);
+            var progress = new Progress(emitter);
+            String notice = "自动恢复已停止，请核对当前状态后继续。";
+            if (!turns.isEmpty()) {
+                Turn current = turns.getFirst();
+                if (current.pending() || current.outcome()!=Outcome.APPLIED || run.commands().isEmpty()) return current;
+                sql.update("update app.chief_of_staff_turns set answer=answer || ? where owner_id=? and id=?",
+                        "\n\n" + notice,owner,id);
+                return sql.queryForObject(SELECT + " and id=?",turnRow,owner,id);
+            }
+            progress.begin("恢复已停止","");
+            progress.outcome = Outcome.FAILED;
+            return insertTurn(sql,owner,id,run.request().path("text").asText(),notice,null,progress,null,List.of());
+        });
+    }
+
     private Turn answer(UUID owner, UUID id, String question, UUID suggestionId, LocalDate today, LocalDate planDay, String zone, boolean updatePlan, boolean applyPlan, UUID proposalId, UUID undoId, List<UUID> attachmentIds,
-                        TurnHarness emitter)
+                        TurnHarness emitter, AgentRuns.Run run)
             throws IOException {
         var existing = db.readInTenant(owner, sql -> sql.query(SELECT + " and id = ?", turnRow, owner, id));
-        if (!existing.isEmpty()) return existing.getFirst();
+        Turn previous = existing.isEmpty() ? null : existing.getFirst();
+        if (previous != null && (run == null || run.commands().isEmpty() || previous.outcome()!=Outcome.APPLIED
+                || previous.pending() || !previous.undoable())) return previous;
 
         var tools = new ToolHarness(question.startsWith("【复盘回应 ") ? ToolHarness.Scope.REVIEW : ToolHarness.Scope.CHIEF);
         var progress = new Progress(emitter);
+        if (previous != null) progress.steps.addAll(previous.progress());
+        if (run != null && run.attempts()>1)
+            progress.begin("恢复中断的执行","已提交 " + run.commands().size() + " 步，重新核对当前状态。");
         if (undoId != null || Set.of("撤销", "撤销上一步", "撤销上一次操作", "撤销刚才的操作").contains(question)) {
             progress.begin("撤销操作", "核对记录是否被再次修改。", true);
             return tools.execute(Tool.UNDO, Permission.REQUESTED_UNDO, () -> db.inTenant(owner, sql -> insertTurn(sql, owner, id, question,
-                    WorkspaceAction.undo(sql, owner, undoId), null, progress, null, List.of())));
+                    progress.record(WorkspaceAction.undo(sql, owner, undoId)), null, progress, null, List.of())));
         }
         if (question.matches("确认执行 [0-9a-f]{8}") && !applyPlan && !updatePlan && attachmentIds.isEmpty()) {
             var now = plans.localNow(zone).withSecond(0).withNano(0);
@@ -111,6 +199,7 @@ public class ChiefOfStaffChat {
                         where owner_id=? and created_at > clock_timestamp() - interval '10 minutes'
                         order by created_at desc,id desc limit 1
                         """, owner);
+                progress.outcome = Outcome.FAILED;
                 String receipt = "确认已失效，未执行。请重新说明要做的改动。";
                 if (!rows.isEmpty() && rows.getFirst().get("pending") instanceof String json
                         && rows.getFirst().get("id").toString().startsWith(question.substring(5))) {
@@ -118,7 +207,7 @@ public class ChiefOfStaffChat {
                         var write = mapper.readValue(json, WorkspaceWrite.class);
                         write.validate(now);
                         progress.begin("执行已确认操作", "按上一条明细执行。", true);
-                        receipt = write.execute(tools, sql, owner, id, WorkspaceWrite.Decision.EXECUTE);
+                        receipt = progress.record(write.execute(tools, sql, owner, id, WorkspaceWrite.Decision.EXECUTE));
                     } catch (IOException invalid) {
                         throw unavailable();
                     }
@@ -161,6 +250,7 @@ public class ChiefOfStaffChat {
             }
             progress.begin("读取规划资料", planDay + (applyPlan ? " · 更新日历" : " · 仅更新草案"));
             String instruction = suggestion == null ? question : question + "\n参考建议：" + suggestion.title() + "。 " + suggestion.reason();
+            progress.outcome = applyPlan ? Outcome.APPLIED : Outcome.DRAFT;
             String reply = applyPlan ? "已更新 " + planDay + " 的日程，工作台和日历现在会显示新的安排。"
                     : "已更新 " + planDay + " 的规划草案，工作台会显示新的时间安排。检查无误后可确认写入日历。";
             java.util.function.BiFunction<JdbcTemplate, ChiefDayPlans.DayView, Turn> finish =
@@ -192,7 +282,7 @@ public class ChiefOfStaffChat {
 
         progress.begin("读取授权资料", "根据当前请求选择需要的上下文。");
         var recent = db.readInTenant(owner, sql -> sql.query(
-                MEMORY + " order by created_at desc, id desc limit 40", turnRow, owner));
+                MEMORY + " and id<>? order by created_at desc, id desc limit 40", turnRow, owner,id));
         var selection = chief.chatSelection(question, recent.isEmpty() ? "" : recent.getFirst().question(),
                 planDay != null || updatePlan || applyPlan || suggestion != null, question.startsWith("【复盘回应 "));
         var scope = selection.scope();
@@ -228,7 +318,9 @@ public class ChiefOfStaffChat {
 
         context.put("localNow", now);
         // Capture the exact versions seen by the model, before the streaming call.
-        var snapshots = new java.util.LinkedHashMap<LocalDate, ChiefDayPlans.DayView>();
+        var snapshots = new java.util.concurrent.ConcurrentHashMap<LocalDate, ChiefDayPlans.DayView>();
+        var planningDays = List.of(now.toLocalDate(), now.toLocalDate().plusDays(1));
+        if (scope.allowsReads()) context.put("planningDays", planningDays);
         if (planDay != null) {
             var view = plans.get(owner, planDay, zone);
             progress.begin("核对当天安排", planDay + " · " + view.calendar().size() + " 项日程"
@@ -237,7 +329,7 @@ public class ChiefOfStaffChat {
             snapshots.put(planDay, view);
             context.put("currentDayPlan", view);
         } else if (scope.preload()) {
-            for (var day : List.of(now.toLocalDate(), now.toLocalDate().plusDays(1))) {
+            for (var day : planningDays) {
                 snapshots.put(day, plans.get(owner, day, zone));
             }
             context.put("dayPlans", snapshots);
@@ -251,10 +343,168 @@ public class ChiefOfStaffChat {
                 () -> progress.begin("输出正文", ""));
         progress.begin("组织回复", "根据本轮要求判断是否需要查询或操作任务和日历。");
         context.put("memoryScope", scope.name());
+        if (previous != null) {
+            context.put("completedOperations",run.commands());
+            context.put("previousReceipt",previous.answer());
+            context.put("resumeInstruction","本轮中途重启。completedOperations 已提交，禁止重做。查询当前数据，仅继续未完成的指令。");
+        }
+        class Submission {
+            volatile Turn committed = previous;
+            volatile boolean attempted = previous != null;
+
+            final java.util.Set<WorkspaceWrite> executed = new java.util.HashSet<>(run == null ? List.of() : List.of(mapper.convertValue(run.commands(),WorkspaceWrite[].class)));
+
+            Turn save(org.springframework.jdbc.core.JdbcTemplate sql, String message, String pending) {
+                if (committed == null)
+                    return insertTurn(sql, owner, id, recorded, message, suggestion, progress, null, refs, pending);
+                sql.update("""
+                        update app.chief_of_staff_turns set answer=?, progress=?, pending_write=cast(? as jsonb)
+                        where owner_id=? and id=?
+                        """, committed.answer() + "\n\n" + message, progress.encode(), pending, owner, id);
+                return sql.queryForObject(SELECT + " and id = ?", turnRow, owner, id);
+            }
+
+            record Call(UUID id, String raw) {}
+
+            Map<String,Object> result(Turn turn) {
+                return Map.of("status", turn.outcome().name(), "receipt", turn.answer(), "undoable", turn.undoable());
+            }
+
+            Turn saved(org.springframework.jdbc.core.JdbcTemplate sql, Call call, Turn turn, String status) {
+                var response = status == null ? result(turn) : Map.<String,Object>of("status",status,"receipt",turn.answer());
+                runs.ledger.receipt(sql,run,call.id(),call.raw(),response);
+                return turn;
+            }
+
+            Turn apply(ProposalStream.Candidate candidate, Call call) throws IOException {
+                var actions = candidate.tool() == null ? candidate.tools() : List.of(candidate.tool());
+                if (reviewId != null || question.startsWith("【复盘回应 ")) throw unavailable();
+                var write = new WorkspaceWrite(actions, candidate.createEvents());
+                write.validate(now);
+                if (executed.contains(write)) {
+                    db.inTenant(owner,sql -> {
+                        runs.lock(sql,run);
+                        return saved(sql,call,committed,"DUPLICATE");
+                    });
+                    return committed;
+                }
+                var decision = write.decide(question, candidate.intent(), !attachments.isEmpty(), now);
+                String pending = mapper.writeValueAsString(write);
+                return db.inTenant(owner, sql -> {
+                    runs.lock(sql,run);
+                    if (decision == WorkspaceWrite.Decision.DECLINE || decision == WorkspaceWrite.Decision.ASK) {
+                        if (committed != null) throw unavailable();
+                        progress.outcome = decision == WorkspaceWrite.Decision.ASK ? Outcome.QUESTION : Outcome.UNCHANGED;
+                        String message = decision == WorkspaceWrite.Decision.ASK
+                                ? "你想改哪一项，具体怎么调整？日历和任务还没有改动。"
+                                : "本轮未执行，日历和任务保持不变。";
+                        return saved(sql,call,save(sql, message, null),null);
+                    }
+                    com.notesagent.tenant.CalendarWriteLock.acquire(sql, owner);
+                    boolean conflict = decision == WorkspaceWrite.Decision.EXECUTE && write.overlaps(sql, owner);
+                    if (conflict || decision == WorkspaceWrite.Decision.CONFIRM) {
+                        String warning = conflict ? "目标时段已有安排，继续会保留原日程并产生重叠。\n\n" : "";
+                        return saved(sql,call,save(sql, warning + write.preview(id), pending),null);
+                    }
+                    progress.begin("执行并核对操作", "第 " + (executed.size() + 1) + " 次提交，已核对本轮指令和操作明细。", true);
+                    var result = write.execute(tools.nextCommand(write), sql, owner, id, decision);
+                    if (committed != null && result.outcome() == Outcome.QUESTION) throw unavailable();
+                    if (result.outcome() == Outcome.APPLIED) {
+                        runs.checkpoint(sql,run,pending);
+                        executed.add(write);
+                    }
+                    return saved(sql,call,save(sql, progress.record(result), null),null);
+                });
+            }
+
+            Map<String,Object> compensate(Call call) {
+                if (committed == null) {
+                    var rejection = Map.<String,Object>of("status","REJECTED","receipt","操作未通过校验，未提交。请核对目标和时间。");
+                    db.inTenant(owner,sql -> {
+                        runs.lock(sql,run);
+                        runs.ledger.receipt(sql,run,call.id(),call.raw(),rejection);
+                        return null;
+                    });
+                    return rejection;
+                }
+                try {
+                    committed = db.inTenant(owner, sql -> {
+                        runs.lock(sql,run);
+                        progress.begin("回滚本轮操作", "后续操作失败，核对已保存的变更。", true);
+                        var undo = WorkspaceAction.undo(sql, owner, id);
+                        progress.outcome = Outcome.FAILED;
+                        return saved(sql,call,save(sql, "后续操作失败。" + undo.text(), null),"ROLLED_BACK");
+                    });
+                    return Map.of("status", "ROLLED_BACK", "receipt", committed.answer());
+                } catch (RuntimeException stale) {
+                    progress.outcome = Outcome.FAILED;
+                    committed = db.inTenant(owner, sql -> {
+                        runs.lock(sql,run);
+                        return saved(sql,call,save(sql,
+                            "后续操作失败，无法安全回滚。此前操作已提交，请核对当前记录。", null),"PARTIAL");
+                    });
+                    return Map.of("status", "PARTIAL", "receipt", committed.answer());
+                }
+            }
+
+            Call register(String raw, UUID suppliedId) {
+                var call = new Call(suppliedId == null ? UUID.randomUUID() : suppliedId,raw);
+                db.inTenant(owner,sql -> {
+                    runs.lock(sql,run);
+                    if (suppliedId == null) {
+                        String digest = sql.queryForObject("select encode(sha256(convert_to(?, 'UTF8')), 'hex')",String.class,raw);
+                        runs.ledger.begin(sql,run,new ToolLedger.Event(call.id(),"submit",digest,"begin"));
+                    }
+                    runs.ledger.validate(sql,run,call.id(),raw);
+                    return null;
+                });
+                return call;
+            }
+
+            Map<String,Object> submit(String raw, UUID suppliedId) {
+                var call = register(raw,suppliedId);
+                attempted = true;
+                try {
+                    var command = new ProposalStream(ignored -> {}, () -> {});
+                    command.accept(raw);
+                    command.flush();
+                    if (!command.hasPlan() || !command.answer().isBlank()) throw new IllegalArgumentException();
+                    var candidate = command.parse(mapper);
+                    if (candidate.tool() == null && candidate.tools() == null && candidate.createEvents() == null)
+                        throw new IllegalArgumentException();
+                    var prior = committed;
+                    committed = apply(candidate,call);
+                    if (prior == committed) return Map.of("status", "DUPLICATE", "receipt", committed.answer());
+                    return Map.of("status", committed.outcome().name(), "receipt", committed.answer(),
+                            "undoable", committed.undoable());
+                } catch (IOException | IllegalArgumentException | ApiException | org.springframework.dao.DataAccessException invalid) {
+                    return compensate(call);
+                }
+            }
+        }
+        var submission = new Submission();
         try (var lease = scope.allowsReads() ? reads.open(owner, tools, java.time.ZoneId.of(zone == null ? "UTC" : zone)) : null) {
-            if (lease != null) lease.seed(context);
+            if (lease != null) {
+                lease.seed(context);
+                lease.completed = run.commands().size();
+                if (reviewId == null && !question.startsWith("【复盘回应 ")) lease.submit = submission::submit;
+                lease.daySnapshot = day -> planningDays.contains(day)
+                        ? snapshots.computeIfAbsent(day, d -> plans.get(owner, d, zone)) : null;
+            }
             model.streamComplete(prompt, mapper.writeValueAsString(context), new LlmClient.ContextStream() {
+                @Override public String writeCapability() {
+                    return lease == null || lease.submit == null ? null : lease.writeKey.toString();
+                }
+                @Override public String graphHeader() { return run == null ? null : run.graphHeader(); }
                 @Override public String readCapability() { return lease == null ? null : lease.key.toString(); }
+                @Override public void disposition(String value) {
+                    // The model service can never attest a mutation.
+                    progress.outcome = switch (value) {
+                        case "question" -> Outcome.QUESTION;
+                        case "failed" -> Outcome.FAILED;
+                        default -> Outcome.ANSWER;
+                    };
+                }
                 @Override public void reading(String action) {
                     progress.begin(switch (action) {
                         case "taskList" -> "查询任务";
@@ -282,8 +532,35 @@ public class ChiefOfStaffChat {
                     progress.begin("本轮上下文", detail);
                 }
             });
+        } catch (RuntimeException failure) {
+            if (failure instanceof com.notesagent.agent.llm.LlmUnavailableException) throw failure;
+            if (submission.committed != null) return submission.committed;
+            throw failure;
         }
         output.flush();
+        if (submission.attempted) {
+            Turn receipt = submission.committed;
+            if (receipt == null) {
+                progress.outcome = Outcome.FAILED;
+                return db.inTenant(owner, sql -> insertTurn(sql, owner, id, recorded,
+                        "操作未通过校验，任务和日历未改动。请核对目标和时间。", suggestion, progress, null, refs));
+            }
+            if (output.hasPlan() || output.answer().isBlank() || receipt.pending()
+                    || (receipt.outcome() != Outcome.APPLIED && receipt.outcome() != Outcome.UNDONE) || output.answer().equals(receipt.answer())) return receipt;
+            progress.outcome = receipt.outcome();
+            String answer = receipt.answer() + "\n\n" + output.answer();
+            try {
+                return db.inTenant(owner, sql -> {
+                    runs.lock(sql,run);
+                    sql.update("update app.chief_of_staff_turns set answer=?, progress=? where owner_id=? and id=?",
+                            answer, progress.encode(), owner, id);
+                    runs.finish(sql,run);
+                    return sql.queryForObject(SELECT + " and id = ?", turnRow, owner, id);
+                });
+            } catch (RuntimeException failure) {
+                return receipt;
+            }
+        }
         Proposal proposal = null;
         if (output.hasPlan()) {
             progress.begin("核对日程", "检查日期和起止时间。");
@@ -291,36 +568,7 @@ public class ChiefOfStaffChat {
                 if (!scope.allowsReads()) throw unavailable();
                 var candidate = output.parse(mapper);
                 if (candidate.tool() != null || candidate.tools() != null || candidate.createEvents() != null) {
-                    var actions = candidate.tool() == null ? candidate.tools() : List.of(candidate.tool());
-                    if (actions != null && actions.size() == 1 && actions.getFirst().query()) {
-                        progress.begin("查询记录", "任务看板与日历");
-                        return tools.read(Tool.WORKSPACE_QUERY, () -> db.inTenant(owner, sql -> insertTurn(sql,
-                                owner, id, recorded, WorkspaceCommand.execute(sql, owner, id, actions),
-                                suggestion, progress, null, refs)));
-                    }
-                    if (reviewId != null || question.startsWith("【复盘回应 ")) throw unavailable();
-                    var write = new WorkspaceWrite(actions, candidate.createEvents());
-                    write.validate(now);
-                    var decision = write.decide(question, candidate.intent(), !attachments.isEmpty(), now);
-                    String pending = mapper.writeValueAsString(write);
-                    return db.inTenant(owner, sql -> {
-                        if (decision == WorkspaceWrite.Decision.DECLINE || decision == WorkspaceWrite.Decision.ASK) {
-                            String message = decision == WorkspaceWrite.Decision.ASK
-                                    ? "你想改哪一项，具体怎么调整？日历和任务还没有改动。"
-                                    : "本轮未执行，日历和任务保持不变。";
-                            return insertTurn(sql, owner, id, recorded, message, suggestion, progress, null, refs);
-                        }
-                        com.notesagent.tenant.CalendarWriteLock.acquire(sql, owner);
-                        boolean conflict = decision == WorkspaceWrite.Decision.EXECUTE && write.overlaps(sql, owner);
-                        if (conflict || decision == WorkspaceWrite.Decision.CONFIRM) {
-                            String warning = conflict ? "目标时段已有安排，继续会保留原日程并产生重叠。\\n\\n" : "";
-                            return insertTurn(sql, owner, id, recorded, warning + write.preview(id),
-                                    suggestion, progress, null, refs, pending);
-                        }
-                        progress.begin("执行并核对操作", "已核对本轮指令和操作明细。", true);
-                        return insertTurn(sql, owner, id, recorded, write.execute(tools, sql, owner, id, decision),
-                                suggestion, progress, null, refs);
-                    });
+                    return submission.apply(candidate,submission.register(mapper.writeValueAsString(candidate),null));
                 } else {
                     var current = snapshots.get(candidate.day());
                     if (current == null) throw unavailable();
@@ -331,6 +579,7 @@ public class ChiefOfStaffChat {
                 }
             } catch (IOException | ApiException | IllegalArgumentException failure) {
                 if (failure instanceof ApiException api && Set.of("CHIEF_UNDO_STALE", "CHIEF_VERIFY_FAILED").contains(api.code())) throw api;
+                progress.outcome = Outcome.FAILED;
                 output.notice("未通过操作校验，任务和日历未改动。请核对事项名称和时间。");
             }
         }
@@ -388,7 +637,7 @@ public class ChiefOfStaffChat {
                 suggestion == null ? null : suggestion.title(), progress.encode(), json, files, pending);
     }
 
-    public record Step(String text, String detail, Long elapsedMs, boolean calendarWrite) {}
+    public record Step(String text, String detail, Long elapsedMs, boolean calendarWrite, Outcome outcome) {}
     private static final ObjectMapper STEPS = new ObjectMapper();
 
     private static List<Step> readSteps(String raw) {
@@ -399,7 +648,7 @@ public class ChiefOfStaffChat {
                 // Older records contain plain text, one step per line.
             }
         }
-        return raw.lines().map(line -> new Step(line, "", null, false)).toList();
+        return raw.lines().map(line -> new Step(line, "", null, false, null)).toList();
     }
 
     private final class Progress {
@@ -416,7 +665,7 @@ public class ChiefOfStaffChat {
         void begin(String text, String detail, boolean calendarWrite) {
             finish();
             start = System.nanoTime();
-            var step = new Step(text, detail, null, calendarWrite);
+            var step = new Step(text, detail, null, calendarWrite, null);
             steps.add(step);
             emitter.send("stage", step);
         }
@@ -424,13 +673,24 @@ public class ChiefOfStaffChat {
         void finish() {
             if (steps.isEmpty() || steps.getLast().elapsedMs() != null) return;
             var last = steps.getLast();
-            var timed = new Step(last.text(), last.detail(), (System.nanoTime() - start) / 1_000_000, last.calendarWrite());
+            var timed = new Step(last.text(), last.detail(), (System.nanoTime() - start) / 1_000_000, last.calendarWrite(), null);
             steps.set(steps.size() - 1, timed);
             emitter.send("stage_end", timed);
         }
 
+        private Outcome outcome = Outcome.ANSWER;
+
+        String record(WorkspaceCommand.Receipt receipt) {
+            outcome = receipt.outcome();
+            return receipt.text();
+        }
+
         String encode() {
             finish();
+            if (!steps.isEmpty()) {
+                Step last = steps.getLast();
+                steps.set(steps.size()-1, new Step(last.text(), last.detail(), last.elapsedMs(), last.calendarWrite(), outcome));
+            }
             try {
                 return STEPS.writeValueAsString(steps);
             } catch (IOException e) {

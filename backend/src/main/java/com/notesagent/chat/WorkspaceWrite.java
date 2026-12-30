@@ -39,7 +39,24 @@ record WorkspaceWrite(List<WorkspaceAction> actions, List<CalendarInsert> events
     private static final Pattern DISCUSSION = Pattern.compile(
             "[?？]|不要|不用|先别|先不|别改|别加|别删|别写|不必|不想|如果|假如|暂时不|仅讨论|只讨论|是否|能否|模拟|吗[。！]?$");
 
+    // A trailing request to verify the result can itself contain a question.
+    // Authorize only from the original instruction, never from details in the verification.
+    private static final Pattern VERIFY_AFTER = Pattern.compile(
+            "[，,。；;]\\s*(?:然后|之后|完成后|再|并)(?=[^，,。；;]*?(?:核对|检查|确认|查询))[^，,。；;]*是否(?:存在|成功|已完成|已添加|已写入|已生效|有冲突)[。？！?!]?$");
+
     Decision decide(String question, Intent intent, boolean attached, LocalDateTime now) {
+        var verification = VERIFY_AFTER.matcher(question.strip());
+        if (verification.find() && intent != null && "execute".equals(intent.mode())
+                && intent.evidence() != null && question.strip().equals(intent.evidence().strip())) {
+            String instruction = question.strip().substring(0, verification.start()).strip();
+            if (instruction.isBlank() || DISCUSSION.matcher(instruction).find()) return Decision.DECLINE;
+            if (DISCUSSION.matcher(verification.group().replace("是否", "").replace("？", "").replace("?", "")).find())
+                return Decision.DECLINE;
+            if (actions == null || actions.size() != 1 || !"taskAdd".equals(actions.getFirst().action())
+                    || !instruction.matches("(?:请)?(?:帮我)?(?:新增|添加|创建)任务.*")) return Decision.CONFIRM;
+            question = instruction;
+            intent = new Intent("execute", instruction);
+        }
         if (DISCUSSION.matcher(question).find() || intent != null && "discuss".equals(intent.mode()))
             return Decision.DECLINE;
         if (intent != null && "clarify".equals(intent.mode())) return Decision.ASK;
@@ -160,15 +177,14 @@ record WorkspaceWrite(List<WorkspaceAction> actions, List<CalendarInsert> events
                 .append(value.toString().replace('`','｀').replace("\n","↵").replace("\r","")).append('`');
     }
 
-    String execute(ToolHarness tools, JdbcTemplate sql, UUID owner, UUID id, Decision decision) {
+    WorkspaceCommand.Receipt execute(ToolHarness tools, JdbcTemplate sql, UUID owner, UUID id, Decision decision) {
         if (decision != Decision.EXECUTE) throw new SecurityException("Unapproved workspace write");
         if (actions != null) return tools.execute(Tool.WORKSPACE_CHANGE, Permission.REQUESTED_CHANGE,
                 () -> WorkspaceCommand.execute(sql, owner, id, actions));
         return tools.execute(Tool.CALENDAR_INSERT, Permission.REQUESTED_INSERT, () -> {
             WorkspaceAction.begin(sql, owner, id);
             String receipt = CalendarInsert.write(sql, owner, events);
-            WorkspaceCommand.verify(sql, owner, id);
-            return receipt;
+            return WorkspaceCommand.Receipt.verified(WorkspaceCommand.verify(sql, owner, id), receipt);
         });
     }
 }

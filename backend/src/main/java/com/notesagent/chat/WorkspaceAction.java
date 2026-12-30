@@ -17,10 +17,14 @@ record WorkspaceAction(String action, String title, LocalDate from, LocalDate to
                        String status, LocalDate dueOn, Integer estimatedMinutes, boolean clearDue, boolean clearEstimate) {
     static void begin(JdbcTemplate sql, UUID owner, UUID turn) {
         CalendarWriteLock.acquire(sql, owner);
+        sql.queryForObject("""
+                select set_config('app.chief_before', coalesce(max(seq),0)::text, true)
+                from app.chief_changes where owner_id=? and turn_id=?
+                """, String.class, owner, turn);
         sql.queryForObject("select set_config('app.chief_command', ?, true)", String.class, turn.toString());
     }
 
-    static String undo(JdbcTemplate sql, UUID owner, UUID turn) {
+    static WorkspaceCommand.Receipt undo(JdbcTemplate sql, UUID owner, UUID turn) {
         CalendarWriteLock.acquire(sql, owner);
         if (turn == null) {
             turn = sql.queryForList("select turn_id from app.chief_changes where owner_id=? order by seq desc limit 1",
@@ -28,7 +32,8 @@ record WorkspaceAction(String action, String title, LocalDate from, LocalDate to
         }
         int count = sql.queryForObject("select app.undo_chief(?,?)", Integer.class, owner, turn);
         if (count < 0) throw new ApiException(409, "CHIEF_UNDO_STALE", "相关记录已变动，无法安全撤销。所有改动均已保留。");
-        return count == 0 ? "没有可撤销的操作。" : "已撤销这次操作，恢复了 " + count + " 条记录。";
+        return new WorkspaceCommand.Receipt(count == 0 ? WorkspaceCommand.Outcome.UNCHANGED : WorkspaceCommand.Outcome.UNDONE,
+                count == 0 ? "没有可撤销的操作。" : "已撤销这次操作，恢复了 " + count + " 条记录。");
     }
 
     boolean query() { return "eventList".equals(action) || "taskList".equals(action); }

@@ -18,14 +18,16 @@ final class TurnHarness {
     private final SseEmitter response;
     private final ObjectMapper mapper;
 
-    private TurnHarness(ObjectMapper mapper, long timeout) {
+    private TurnHarness(ObjectMapper mapper, SseEmitter response) {
         this.mapper = mapper;
-        response = new SseEmitter(timeout);
+        this.response = response;
     }
+
+    static TurnHarness background(ObjectMapper mapper) { return new TurnHarness(mapper, null); }
 
     static SseEmitter start(UUID owner, ObjectMapper mapper, long timeout, String code,
                             String fallback, Runnable cleanup, Work work) {
-        var stream = new TurnHarness(mapper, timeout);
+        var stream = new TurnHarness(mapper, new SseEmitter(timeout));
         Thread.startVirtualThread(() -> {
             TenantContext.set(owner);
             try {
@@ -52,6 +54,7 @@ final class TurnHarness {
     }
 
     void send(String name, Object payload) {
+        if (response == null) return;
         try {
             response.send(SseEmitter.event().name(name).data(mapper.writeValueAsString(payload)));
         } catch (IOException | IllegalStateException ignored) {

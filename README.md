@@ -52,7 +52,7 @@ The Chief of Staff distinguishes discussion from an instruction to act. A propos
 | **Calendar import** | Add up to 50 timed events across multiple dates in one request. The importer skips exact duplicates and flags overlaps while preserving existing events. |
 | **Calendar changes** | Reschedule, rename, annotate, or delete an individual event. Ambiguous matches require clarification. |
 | **Task management** | Search, create, edit, complete, or delete tasks. Filter by status or due date. |
-| **Undo** | Reverse the latest recorded operation or select a specific receipt in the conversation. A batch import can be undone as a unit. If a subsequent edit conflicts with the reversal, A-sage leaves the records intact. |
+| **Undo** | Reverse the latest recorded turn or select a specific receipt in the conversation. All recorded changes for that turn are reversed together. If a subsequent edit conflicts with the reversal, A-sage leaves the records intact. |
 
 > **Calendar behavior**
 >
@@ -167,46 +167,54 @@ Direct links to `/chat/<ID>` and `/notes/<ID>` enforce account-level access cont
 
 ## Architecture
 
+Conversation and Chief of Staff chat invoke one compiled LangGraph state graph and share Java streaming infrastructure. The graph schedules decisions and tools. Each invocation has isolated budgets and callbacks. AgentRuns manages durable leases and recovery for both message-based entries. At tool boundaries, LangGraph pauses until Java acknowledges the remaining budgets. PostgreSQL stores these counters alongside the run. After a restart, a fresh thread restores them and rechecks permissions against current business receipts. Full graph history stays in memory only during the invocation.
+
 ~~~mermaid
 flowchart TD
-    UI["React workspace"] --> API["Spring Boot API · Identity and access"]
-    API --> Chief["Chief of Staff"]
-    API --> Workflow["FastAPI · Dialogue and document processing"]
-    API --> Profile["Profile analysis"]
-    Chief --> PG[("PostgreSQL + pgvector")]
-    API --> PG
-    Workflow --> PG
-    Workflow --> Node["Conversation"]
-    Chief --> Model["Python model runtime"]
-    Node --> Model
-    Profile --> Model
-    Node -->|Scoped reads| Tools["Java tool execution"]
-    Chief -->|Queries and authorized changes| Tools
-    Tools --> PG
-    Profile -.-> Graph["Graphiti · Evidence links"]
-    Graph -.-> Neo[("Neo4j")]
+    UI["React workspace"] --> API["Spring Boot · identity and access"]
+    API --> D["Conversation · DialogueTurns"]
+    API --> C["Chief of Staff · ChiefOfStaffChat"]
+    D --> R["AgentRuns · leases and recovery"]
+    C --> R
+    R --> PG
+    D --> DA["Python · dialogue"]
+    C --> CA["Python · workspace_loop"]
+    DA --> L["Shared LangGraph runtime"]
+    CA --> L
+    L -->|Read or submit through the active adapter| J["Java · scoped workspace tools"]
+    J -->|Observation or receipt| L
+    J --> PG[("PostgreSQL + pgvector")]
+    C --> PG
+    D --> PG
+    API --> P["Profile analysis and memory"]
+    P --> PG
+    P -.-> G["Optional Graphiti sync"]
+    G --> N[("Neo4j")]
 ~~~
 
-| Component | Responsibility |
+| Boundary | Current behavior |
 | --- | --- |
-| **Chief of Staff** | Combines authorized notes, confirmed profile information, and planning memory. Calendar and task changes share a database transaction with their conversation receipt. |
-| **Profile analysis** | Extracts observations from conversations and permitted notes in the background. The optional evidence graph preserves links to supporting material. |
-| **Conversation** | Uses recent messages, profile context, and permitted sources. |
-| **Model runtime** | Account credentials and model selection are forwarded by the backend. The Chief of Staff requires the internal Agent service for both streaming and synchronous model calls. A missing terminal event aborts the turn. |
-| **Tool execution** | The backend checks the tool scope and preserves per-resource access checks. The Chief of Staff can issue one authorized write batch per turn. Model retries never replay writes. |
-| **Conversation harness** | Correlates model calls, prompt versions, latency, and tool outcomes by request ID. Long conversations are compacted within a token budget, with original messages available for reference. |
+| Decisions | Python chooses the next step using the request, permitted context and tool results. The shared loop supports reads, submissions and final responses. Ordinary chat has no calendar or task write capability. |
+| Execution trace | Expand the progress section in either conversation to inspect decision counts, tool outcomes, durations, retries and recovery. Trace entries omit raw arguments and response bodies. A paused turn can prefill a follow-up for review. |
+| Tool calls | Each tool dispatch in a registered run gets a UUID. Java records its fingerprint and state in PostgreSQL. A lost submission acknowledgement triggers a receipt lookup under the run lock. Read results stay out of the ledger. |
+| Workspace changes | Java checks the account, tool scope, original request, target and conflicts for each submission. A successful change, its receipt and the recovery checkpoint commit together. A turn can span multiple transactions. |
+| Execution limits | [Shared limits](contracts/agent-budget.json) allow 50 model decisions, 40 reads and up to 20 authorized submissions, with 50 tool calls total and a 600-second deadline. Three transient model retries are shared across a run. Three consecutive unproductive tool outcomes stop the loop. A submission can contain a batch. |
+| Recovery | After a restart, ordinary chat resumes from the saved source message and commits the reply and result together. Chief of Staff chat can automatically resume from committed steps after a process restart. A lost stream alone does not establish whether a change committed. |
+| Undo | Changes share a turn ID. One undo can reverse multiple submissions. Conflicting later edits can prevent reversal. |
+
+See the [architecture guide](docs/README.md) for the live code paths, recovery limits, historical audits and migration status.
 
 ### Context assembly
 
-The three agents share a source-backed view of personal memory. Conversation can use provisional observations, the Chief of Staff receives confirmed entries only, and background profile analysis compares new evidence against existing observations. Recent observations are assembled on demand with their dates and expire independently of long-term preferences. The context report records counts and source categories without duplicating private excerpts.
+The three agents share a source-backed view of personal memory. Conversation can use provisional observations, the Chief of Staff uses confirmed profile entries alongside authorized notes and planning context, and background profile analysis compares new evidence against existing observations. Recent observations are assembled on demand with their dates and expire independently of long-term preferences. The context report records counts and source categories without duplicating private excerpts.
 
 **Recent situation.** The profile overview combines permitted notes, user messages, schedule changes, execution feedback and review supplements from the last seven calendar days with the upcoming week. Each observation links to dated excerpts. Changes and potential tensions require evidence from at least two records. These observations remain separate from long-term memory.
 
 Opening the profile or requesting conversation or planning context can trigger an asynchronous model call using the account’s configured provider. The service checks the current source set before reuse and after generation. Results are cached in server memory and rebuilt on demand after a restart. The profile page also supports manual refresh.
 
-The 320,000-token window reserves 16,000 tokens for generation. Ordinary conversations start compacting older turns above 228,000 estimated history tokens. The prompt builder preserves current instructions and schedule constraints, then fits optional sources and recent history into the remaining space. Counts refer to text supplied to the model, not to how much influence each source had.
+The 320,000-token window reserves 16,000 tokens for generation. Ordinary conversations compact older turns as the history grows. The prompt builder preserves current instructions and schedule constraints, then fits optional sources and recent history into the remaining space. Counts refer to text supplied to the model, not to how much influence each source had.
 
-Further reading · [Teaching and persistence](docs/09-教学Agent与持久层架构.md) · [Agent harness](docs/10-Agent-Harness架构.md) (in Chinese)
+Further reading · [Current agent architecture](docs/10-Agent-Harness架构.md) · [Teaching subsystem](docs/09-教学Agent与持久层架构.md) (in Chinese)
 
 ## Development
 

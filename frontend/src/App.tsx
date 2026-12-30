@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Trash2 } from 'lucide-react';
 import { api, watchSession, notifySessionChange, ApiRequestError, type Conversation } from './api/client';
 import {
@@ -8,7 +9,7 @@ import {
   listConversations,
 } from './api/client';
 import HomeView from './views/HomeView';
-import ChatView from './views/ChatView';
+import ChatView, { type OpeningMessage } from './views/ChatView';
 import ProfileView from './views/ProfileView';
 import ScheduleView from './views/ScheduleView';
 import ChiefOfStaffView from './views/ChiefOfStaffView';
@@ -65,10 +66,7 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [conversationsReady, setConversationsReady] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [opening, setOpening] = useState<{id: string; text: string} | null>(null);
-  useEffect(() => {
-    if (opening && currentId !== opening.id) setOpening(null);
-  }, [opening, currentId]);
+  const [opening, setOpening] = useState<OpeningMessage>();
   const submittedTurns = useRef(new Set<string>());
   const [showConversations, setShowConversations] = useState(false);
   const [mobileLayout, setMobileLayout] = useState(() => window.matchMedia?.(MOBILE_LAYOUT).matches ?? false);
@@ -91,19 +89,38 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
     return () => dialog.close?.();
   }, [deleteTarget]);
 
-  const navigate = useCallback((next: AppRoute, replace = false) => {
+  const navigate = useCallback((next: AppRoute, replace = false, first?: OpeningMessage) => {
     const path = routePath(next);
     if (window.location.pathname + window.location.search === path) return;
-    if (replace) window.history.replaceState(null, '', path);
-    else window.history.pushState(null, '', path);
-    setRoute(next);
-    setShowConversations(false);
+    const commit = () => {
+      if (replace) window.history.replaceState(null, '', path);
+      else window.history.pushState(null, '', path);
+      // 首条消息与路由必须同时提交，转场回调可能延迟到下一帧。
+      setOpening(first);
+      setRoute(next);
+      setShowConversations(false);
+    };
+    // 用户主动切换路由才做淡入淡出；replace（初始化纠正/删除后回退）直接提交。
+    // React 的 setState 是异步批处理，View Transitions 在回调结束时立刻抓新快照——
+    // 不同步 flush 的话抓到的还是旧页面，新旧快照一样，视觉上就只剩“闪一下”。
+    const transition = document.startViewTransition?.bind(document);
+    if (!replace && transition && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      transition(() => { flushSync(commit); });
+    } else {
+      commit();
+    }
   }, []);
 
   useEffect(() => {
     function restoreRoute() {
-      setRoute(readRoute());
-      setShowConversations(false);
+      const next = readRoute();
+      const apply = () => { setOpening(undefined); setRoute(next); setShowConversations(false); };
+      const transition = document.startViewTransition?.bind(document);
+      if (transition && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        transition(() => { flushSync(apply); });
+      } else {
+        apply();
+      }
     }
     window.addEventListener('popstate', restoreRoute);
     return () => window.removeEventListener('popstate', restoreRoute);
@@ -157,22 +174,15 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
   }, [loggedIn]);
 
   useEffect(() => {
-    if (!loggedIn || !conversationsReady || view !== 'chat' || currentId !== null) return;
+    if (!loggedIn || !conversationsReady || view !== 'chat' || route.draft || currentId !== null) return;
     const savedId = sessionStorage.getItem(ACTIVE_CONVERSATION_KEY);
     const fallback = conversations.find((item) => item.id === savedId) ?? conversations[0];
     if (fallback) {
       navigate({ view: 'chat', id: fallback.id }, true);
       return;
     }
-    let active = true;
-    void createConversation().then((created) => {
-      const current = readRoute();
-      if (active && current.view === 'chat' && current.id === null) navigate({ view: 'chat', id: created.id }, true);
-      if (!active) return;
-      void reload().catch(() => undefined);
-    }).catch(() => undefined);
-    return () => { active = false; };
-  }, [loggedIn, conversationsReady, view, currentId, conversations, navigate, reload]);
+    navigate({ view: 'chat', id: null, draft: true }, true);
+  }, [loggedIn, conversationsReady, view, currentId, conversations, navigate, route.draft]);
 
   useEffect(() => {
     if (loggedIn && currentId !== null) {
@@ -187,24 +197,16 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
     void reload().catch(() => undefined);
   }
 
-  async function beginAtHome(text: string) {
+  async function startConversation(text: string, attachments: OpeningMessage['attachments'] = []) {
+    const origin = window.location.pathname;
     const created = await createConversation();
-    if (readRoute().view !== 'home') return;
-    setOpening({ id: created.id, text });
-    navigate({ view: 'chat', id: created.id });
-    void reload().catch(() => undefined);
+    if (window.location.pathname !== origin) return;
+    navigate({ view: 'chat', id: created.id }, !!route.draft, { text, attachments });
   }
 
-  async function newConversation() {
-    setBusy(true);
-    const startPath = window.location.pathname;
-    try {
-      const created = await createConversation();
-      await reload();
-      if (window.location.pathname === startPath) navigate({ view: 'chat', id: created.id });
-    } finally {
-      setBusy(false);
-    }
+  function newConversation() {
+    setShowConversations(false);
+    navigate({ view: 'chat', id: null, draft: true });
   }
 
   async function removeConversation(id: string) {
@@ -237,14 +239,14 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
     setShowAccount(false);
     setUsername('');
     setDeleteTarget(null);
-    setOpening(null);
+    setOpening(undefined);
     submittedTurns.current.clear();
     setLoggedIn(false);
   }
 
   function selectView(next: RailView) {
     setShowConversations(false);
-    if (next === view) return;
+    if (next === view && !route.draft) return;
     const savedId = next === 'chat' ? sessionStorage.getItem(ACTIVE_CONVERSATION_KEY) : null;
     const lastChat = next === 'chat' ? conversations.find((item) => item.id === savedId) ?? conversations[0] : null;
     navigate({ view: next, id: lastChat?.id ?? null });
@@ -288,14 +290,14 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
             setShowConversations(false);
             navigate({ view: 'chat', id });
           }}
-          onNew={() => void newConversation()}
+          onNew={newConversation}
           onDelete={(id) => { setDeleteError(''); setDeleteTarget(id); }}
           busy={busy}
         />
 
       <div className={`main-pane ${view === 'chat' ? '' : 'main-pane-scroll'}`}>
         {view === 'home' ? (
-          <HomeView username={username} conversations={conversations} onStart={beginAtHome}
+          <HomeView username={username} conversations={conversations} onStart={startConversation}
             onNavigate={selectView} onResume={id => navigate({ view: 'chat', id })} />
         ) : view === 'notes' ? (
           <NotesView onOpenGraph={() => selectView('graph')} selectedId={routeId} onSelectNote={openNote} onDiscussExcerpt={discussExcerpt} onLogout={logout} />
@@ -313,8 +315,9 @@ export default function App({ initialSession }: { initialSession?: boolean } = {
         ) : (
           <ChatView
             key={currentId ?? 'none'}
-            opening={opening?.id === currentId ? opening.text : undefined}
-            onOpeningConsumed={() => setOpening(null)}
+            opening={opening}
+            onStart={startConversation}
+            onOpeningConsumed={() => setOpening(undefined)}
             conversationId={currentId}
             submittedTurns={submittedTurns.current}
             conversationTitle={conversations.find((item) => item.id === currentId)?.title}

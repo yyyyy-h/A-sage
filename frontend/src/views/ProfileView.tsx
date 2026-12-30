@@ -245,7 +245,7 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
           <>
             <div className="profile-overview" aria-label="画像概览">
               {groups.map(({ id, title, icon: Icon, description }) => (
-                <button type="button" key={id} className="profile-stat" aria-pressed={filter === id}
+                <button type="button" key={id} className="profile-stat" data-tilt aria-pressed={filter === id}
                   aria-label={`${title}，${byGroup[id].length} 条`}
                   onClick={() => { setFilter(id); listPanel.current?.scrollIntoView?.({ block: 'nearest' }); }}>
                   <span className="profile-stat-top"><span className="profile-stat-icon"><Icon size={20} /></span><ArrowDownRight size={17} /></span>

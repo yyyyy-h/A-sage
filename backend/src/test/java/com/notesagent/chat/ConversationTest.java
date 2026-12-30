@@ -45,6 +45,7 @@ import org.springframework.test.web.servlet.MvcResult;
 @SpringBootTest
 @AutoConfigureMockMvc
 class ConversationTest {
+    @Autowired AgentRuns runs;
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
@@ -591,7 +592,7 @@ class ConversationTest {
                 org.mockito.Mockito.mock(DialogueProfileJobs.class), reads, true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
         var service = new DialogueTurns(tenantJdbc, gateway,
                 new com.notesagent.notes.NoteDraftService(port, notes, terms, steps, draftOperations, conversations),
-                objectMapper);
+                objectMapper, runs);
         String history = "/api/conversations/" + conversation + "/messages";
         String task = "$.tasks['" + message + "']";
         com.notesagent.tenant.TenantContext.set(owner);
@@ -1010,6 +1011,161 @@ class ConversationTest {
                 assertThat(userMemory.confirmedRecent(owner, day)).extracting(UserMemory.Entry::content).containsExactly(text);
                 assertThat(userMemory.confirmedRecent(owner, day.plusDays(7))).isEmpty();
             }
+        }
+    }
+
+    @Test
+    void sharedRuntimeFencesStaleWorkersAndSeparatesAgents() throws Exception {
+        assertThat(AgentRuns.Handler.class.isAssignableFrom(DialogueTurns.class)).isTrue();
+        assertThat(AgentRuns.Handler.class.isAssignableFrom(ChiefOfStaffChat.class)).isTrue();
+        UUID owner = UUID.randomUUID();
+        login(owner);
+        UUID id = UUID.randomUUID();
+        var key = new AgentRuns.Key(owner,id,"dialogue");
+        var busy = new com.notesagent.api.ApiException(409,"BUSY","busy");
+        var first = runs.begin(key,java.util.Map.of(),busy);
+        var chief = runs.begin(new AgentRuns.Key(owner,id,"chief"),java.util.Map.of(),busy);
+        try {
+            runs.track(first, () -> {
+                runs.saveGraph(first.lease(),new AgentRuns.GraphState(6,0,false));
+                org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                        runs.saveGraph(first.lease(),new AgentRuns.GraphState(7,0,true)))
+                        .isInstanceOf(com.notesagent.api.ApiException.class);
+                return null;
+            });
+            var next = tenantJdbc.inTenant(owner,sql -> {
+                sql.update("update app.agent_runs set expires=now()-interval '1 second' where owner_id=? and kind='dialogue'",owner);
+                return runs.claim(key);
+            });
+            assertThat(next.attempts()).isEqualTo(2);
+            assertThat(objectMapper.readTree(next.graphState()).path("reads").asInt()).isEqualTo(6);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> runs.track(first, () -> {
+                runs.saveGraph(first.lease(),new AgentRuns.GraphState(5,0,false));
+                return null;
+            })).isInstanceOf(com.notesagent.api.ApiException.class);
+            assertThat(runs.claim(key)).isNull();
+            runs.finish(first);
+            assertThat(runs.active(owner,id,"dialogue")).isTrue();
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> tenantJdbc.inTenant(owner,sql -> {
+                runs.lock(sql,first);
+                return null;
+            })).isInstanceOf(org.springframework.dao.EmptyResultDataAccessException.class);
+            runs.finish(next);
+            assertThat(runs.active(owner,id,"dialogue")).isFalse();
+            assertThat(runs.active(owner,id,"chief")).isTrue();
+        } finally {
+            runs.finish(chief);
+            runs.finish(first);
+        }
+    }
+
+    @Test
+    void recoveredMessageCommitsOneReplyAndIgnoresDuplicateSubmission() throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID conversation = UUID.fromString(createConversation(login(owner)));
+        UUID message = UUID.randomUUID();
+        conversations.appendMessage(owner,conversation,message,"you","今天先做一题",null);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/internal/dialogue/stream", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                writeJson(exchange, """
+                        {"result":{"action":"reply","answer":"可以从第一题开始。","discussion":{},"usage":[]}}
+                        """);
+            }
+        });
+        server.start();
+        com.notesagent.tenant.TenantContext.set(owner);
+        try {
+            var gateway = new DialogueService(conversations, objectMapper, studyData,
+                    userMemory, null, org.mockito.Mockito.mock(AccountModelKeys.class),
+                    org.mockito.Mockito.mock(DialogueProfileJobs.class), reads, true,
+                    "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
+            var handler = new DialogueTurns(tenantJdbc,gateway,null,objectMapper,runs);
+            var key = new AgentRuns.Key(owner,message,handler.kind());
+            var first = runs.begin(key,Map.of("conversation",conversation,"zone","UTC"),
+                    new com.notesagent.api.ApiException(409,"BUSY","busy"));
+            var next = tenantJdbc.inTenant(owner,sql -> {
+                sql.update("update app.conversation_messages set task_attempt=?, task_started_at=now() where id=?",first.lease(),message);
+                sql.update("update app.agent_runs set expires=now()-interval '1 second' where owner_id=?",owner);
+                return runs.claim(key);
+            });
+            handler.resume(next,TurnHarness.background(objectMapper));
+            assertThat(runs.active(owner,message,handler.kind())).isFalse();
+            handler.stream(conversation,message,"UTC");
+            Integer rows = tenantJdbc.readInTenant(owner,sql -> sql.queryForObject(
+                    "select count(*) from app.conversation_messages where conversation_id=?",Integer.class,conversation));
+            assertThat(rows).isEqualTo(2);
+            String action = tenantJdbc.readInTenant(owner,sql -> sql.queryForObject(
+                    "select task_result->>'action' from app.conversation_messages where id=?",String.class,message));
+            assertThat(action).isEqualTo("reply");
+        } finally {
+            server.stop(0);
+            com.notesagent.tenant.TenantContext.clear();
+        }
+    }
+
+    @Test
+    void unknownCallWithoutCommitFencesLateReceiptAndOtherTurns() throws Exception {
+        UUID owner = UUID.randomUUID();
+        login(owner);
+        var busy = new com.notesagent.api.ApiException(409,"BUSY","busy");
+        var run = runs.begin(new AgentRuns.Key(owner,UUID.randomUUID(),"dialogue"),Map.of(),busy);
+        var other = runs.begin(new AgentRuns.Key(owner,UUID.randomUUID(),"chief"),Map.of(),busy);
+        UUID id = UUID.randomUUID();
+        String digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest("command".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        try {
+            runs.track(run, () -> {
+                var begin = new ToolLedger.Event(id,"submit",digest,"begin");
+                runs.toolCall(run.lease(),begin);
+                var reconcile = new ToolLedger.Event(id,null,null,"reconcile");
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> runs.track(other, () ->
+                        runs.toolCall(other.lease(),reconcile))).isInstanceOf(com.notesagent.api.ApiException.class);
+                var unknown = runs.toolCall(run.lease(),new ToolLedger.Event(id,null,null,"unknown"));
+                assertThat(unknown.path("state").asText()).isEqualTo("UNKNOWN");
+                assertThat(runs.toolCall(run.lease(),reconcile).path("state").asText()).isEqualTo("FAILED");
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> tenantJdbc.inTenant(owner,sql -> {
+                    runs.lock(sql,run);
+                    runs.ledger.receipt(sql,run,id,"command",Map.of("status","APPLIED"));
+                    return null;
+                })).isInstanceOf(com.notesagent.api.ApiException.class);
+                return null;
+            });
+        } finally {
+            runs.finish(run);
+            runs.finish(other);
+        }
+    }
+
+    @Test
+    void sharedTraceIsScopedToOwnerAndEntry() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        String other = login(UUID.randomUUID());
+        UUID id = UUID.randomUUID();
+        for (String kind : java.util.List.of("dialogue","chief")) {
+            var run = runs.begin(new AgentRuns.Key(owner,id,kind),Map.of(),new com.notesagent.api.ApiException(409,"BUSY","busy"));
+            try {
+                runs.track(run, () -> {
+                    runs.trace(run.lease(),new AgentRuns.Trace("decide","",0,
+                            new AgentRuns.GraphState(40,0,true,49,50,3,0,12345L)));
+                    runs.saveGraph(run.lease(),new AgentRuns.GraphState(39,0,true,49,49,3,0,12345L));
+                    org.assertj.core.api.Assertions.assertThatThrownBy(() -> runs.saveGraph(run.lease(),
+                            new AgentRuns.GraphState(39,0,true,49,50,3,0,12345L)))
+                            .isInstanceOf(com.notesagent.api.ApiException.class);
+                    return null;
+                });
+            } finally {
+                runs.finish(run);
+            }
+            String path = "/api/workspace/trace/"+kind+"/"+id;
+            mvc.perform(get(path).header("Authorization","Bearer "+token)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.events.length()").value(1))
+                    .andExpect(jsonPath("$.limits.calls").value(50))
+                    .andExpect(jsonPath("$.events[0].stage").value("decide"));
+            mvc.perform(get(path).header("Authorization","Bearer "+other)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.events.length()").value(0));
         }
     }
 }

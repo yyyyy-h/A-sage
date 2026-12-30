@@ -34,10 +34,17 @@ final class WorkspaceCommand {
 
     private record Change(WorkspaceAction action, Map<String,Object> target) {}
 
-    static String execute(JdbcTemplate sql, UUID owner, UUID turn, List<WorkspaceAction> actions) {
+    enum Outcome { ANSWER, QUESTION, PROPOSAL, DRAFT, CONFIRM, APPLIED, UNDONE, UNCHANGED, FAILED }
+    record Receipt(Outcome outcome, String text) {
+        static Receipt verified(int count, String text) {
+            return new Receipt(count > 0 ? Outcome.APPLIED : Outcome.UNCHANGED, text);
+        }
+    }
+
+    static Receipt execute(JdbcTemplate sql, UUID owner, UUID turn, List<WorkspaceAction> actions) {
         if (actions.size() == 1) {
             var single = actions.getFirst();
-            if (single.query()) return single.list(sql, owner);
+            if (single.query()) throw new IllegalArgumentException();
             if (single.action().equals("undo")) return WorkspaceAction.undo(sql, owner, null);
         } else validateBatch(actions);
         WorkspaceAction.begin(sql, owner, turn);
@@ -51,19 +58,19 @@ final class WorkspaceCommand {
             var rows = action.matches(sql, owner);
             if (rows.size() != 1) {
                 String reason = action.describeMatches(rows);
-                return actions.size() == 1 ? reason : "整组未执行。第 " + (changes.size() + 1) + " 项「"
-                        + action.title() + "」" + reason;
+                return new Receipt(Outcome.QUESTION, actions.size() == 1 ? reason : "整组未执行。第 " + (changes.size() + 1) + " 项「"
+                        + action.title() + "」" + reason);
             }
             var row = rows.getFirst();
-            if (!targets.add((UUID) row.get("id"))) return "整组未执行。请合并对同一事项的改动。";
+            if (!targets.add((UUID) row.get("id"))) return new Receipt(Outcome.QUESTION, "整组未执行。请合并对同一事项的改动。");
             changes.add(new Change(action, row));
         }
         var receipts = new ArrayList<String>();
         for (var change : changes) receipts.add(change.action().apply(sql, owner, change.target()));
         int changed = verify(sql, owner, turn);
-        if (changed == 0 && receipts.size() > 1) return "核对后没有产生新改动。\n\n- " + String.join("\n- ", receipts);
-        if (receipts.size() == 1) return receipts.getFirst();
-        return "已执行并核对 " + receipts.size() + " 项操作，可整组撤销。\n\n- " + String.join("\n- ", receipts);
+        if (changed == 0 && receipts.size() > 1) return Receipt.verified(changed, "核对后没有产生新改动。\n\n- " + String.join("\n- ", receipts));
+        if (receipts.size() == 1) return Receipt.verified(changed, receipts.getFirst());
+        return Receipt.verified(changed, "已执行并核对 " + receipts.size() + " 项操作，可整组撤销。\n\n- " + String.join("\n- ", receipts));
     }
 
     // Compare trigger receipts with actual final rows, including deletions.
@@ -76,7 +83,9 @@ final class WorkspaceCommand {
                             where e.owner_id=c.owner_id and e.id=(coalesce(c.saved,c.prior)->>'id')::uuid)
                     end) then -1 else count(*) end
                     from app.chief_changes c
-                    where c.owner_id=? and c.turn_id=? and c.entity in ('workspace_tasks','workspace_events')
+                    where c.owner_id=? and c.turn_id=?
+                      and c.seq > coalesce(nullif(current_setting('app.chief_before',true),'')::bigint,0)
+                      and c.entity in ('workspace_tasks','workspace_events')
                 """, Integer.class, owner, turn);
         if (changed < 0) throw new ApiException(409, "CHIEF_VERIFY_FAILED", "操作结果与记录不一致，已回滚本次改动。");
         return changed;

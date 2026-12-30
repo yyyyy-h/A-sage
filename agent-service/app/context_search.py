@@ -2,6 +2,9 @@ import os
 from typing import Literal
 
 import httpx
+
+from .agent_loop import io_timeout
+from .provider import transient
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -12,9 +15,10 @@ class ContextSearch(BaseModel):
 
     def lookup(self, owner, capability):
         rows = []
+        retryable = False
         try:
             response = httpx.post(os.environ["STUDY_DATA_BASE_URL"].rstrip("/") + "/internal/workspace/context",
-                                  json=self.model_dump(), timeout=5,
+                                  json=self.model_dump(), timeout=io_timeout(5),
                                   headers={"X-Owner-Id": str(owner), "X-Workspace-Read": capability})
             response.raise_for_status()
             data = response.json()
@@ -24,6 +28,8 @@ class ContextSearch(BaseModel):
             status = "ok" if rows else "empty"
         except httpx.TimeoutException:
             status = "timeout"
-        except (httpx.HTTPError, KeyError, TypeError, ValueError):
+            retryable = True
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            retryable = transient(exc)
             status = "error"
-        return rows, {"status": status, "resultCount": len(rows), "used": bool(rows)}
+        return rows, {**({"retryable": True} if retryable else {}), "status": status, "resultCount": len(rows), "used": bool(rows)}

@@ -146,7 +146,7 @@ def general_dialogue(req: DialogueRequest, request: Request, owner: Annotated[UU
                      x_study_data_capability: Annotated[str | None, Header()] = None,
                      x_library_capability: Annotated[str | None, Header()] = None):
     provider = request_provider(request)
-    req = general_request(req)
+    req = general_request(req).model_copy(update={"graph_run": request.headers.get("x-graph-run")})
     store = configured_dialogue_store()
     if request.url.path.endswith("/stream"):
         return stream_dialogue(req, owner, store, provider, x_study_data_capability, x_library_capability,

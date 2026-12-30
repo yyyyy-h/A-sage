@@ -15,13 +15,12 @@
 .pg-field {
   position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
   width:min(98%,clamp(660px,calc((100svh - 138px)*1.24),1330px));aspect-ratio:1.24;
-  background:radial-gradient(ellipse 42% 51%,var(--glow),transparent);
   cursor:grab;touch-action:none;user-select:none;
   transition:left .65s cubic-bezier(.22,.8,.27,1),width .65s cubic-bezier(.22,.8,.27,1)
 }
 .pg-field:active {cursor:grabbing}
 .profile-galaxy[data-open=true] .pg-field {left:33%;width:min(65%,clamp(660px,calc((100svh - 138px)*1.24),1330px))}
-.pg-field canvas {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.pg-field canvas {position:absolute;top:0;left:-30%;width:160%;height:100%;pointer-events:none}
 .pg-field button {position:absolute;transform:translate(-50%,-50%)}
 .pg-field .pg-core {left:50%;top:50%;width:8%;aspect-ratio:1;border-radius:50%;border:1px solid var(--hair);display:grid;place-items:center;z-index:2;background:var(--space)}
 .pg-core img {width:72%;pointer-events:none}
@@ -29,7 +28,7 @@
 .pg-group {display:contents}
 .pg-group button {transition:color .3s,opacity .35s}
 .pg-group[data-dim=true] button {opacity:.56}
-.pg-field .pg-label {z-index:3;white-space:nowrap;font-size:clamp(13px,1.28cqw,19px);padding:8px 0;letter-spacing:1.4px;text-shadow:0 1px 6px var(--space)}
+.pg-field .pg-label {z-index:3;white-space:nowrap;font-size:clamp(13px,1.28cqw,19px);padding:8px 0;letter-spacing:1.4px;text-shadow:0 0 2px var(--space),0 0 3px var(--space),0 0 6px var(--space),0 0 9px var(--space)}
 .pg-group[data-focus=true] button {color:var(--pg-tone)}
 .pg-readout {display:flex;align-items:center;justify-content:center;gap:9px;position:absolute;top:90%;left:50%;transform:translate(-50%,-4px);opacity:0;pointer-events:none;transition:.25s;color:var(--faint);font-size:12px;letter-spacing:.4px}
 .pg-meter {display:flex;gap:4px}
@@ -94,4 +93,39 @@
 .pg-group:has(.pg-satellite[data-slot="1"]:is(:hover,:focus-visible)) .pg-caption[data-slot="1"],
 .pg-group:has(.pg-satellite[data-slot="2"]:is(:hover,:focus-visible)) .pg-caption[data-slot="2"] {
   opacity:1;transform:translate(-50%,0);
+}
+
+.pg-group[data-focus=true] .pg-star::before { inset: 7px; box-shadow: 0 0 12px currentColor }
+.pg-group[data-focus=true] .pg-star::after { inset: 1px }
+.pg-group[data-focus=true] .pg-satellite::before { inset: 7px }
+.pg-group[data-focus=true] .pg-satellite { z-index: 2 }
+.pg-group[data-focus=true] .pg-satellite:focus-visible { outline: 1px dotted currentColor }
+.pg-group[data-focus=true] .pg-star:focus-visible { outline: 1px dotted currentColor }
+.pg-group[data-focus=true] .pg-label { font-weight: 550 }
+.pg-field .pg-label:hover { color: var(--pg-tone) }
+@container (max-width: 520px) {
+  .pg-field .pg-label { min-height: 32px }
+  .pg-readout { top: 78% }
+}
+
+.profile-galaxy[data-dark=false] .pg-group :is(.pg-star,.pg-satellite) {
+  color:var(--pg-tone);
+}
+.profile-galaxy[data-dark=false] .pg-group :is(.pg-star,.pg-satellite)::before {
+  background:white;
+  box-shadow:0 0 0 1px currentColor,0 0 4px currentColor;
+}
+.profile-galaxy .pg-group[data-focus=true] .pg-star::before {
+  inset:4px;
+  background:white;
+  box-shadow:0 0 0 2px currentColor,0 0 8px currentColor;
+}
+.profile-galaxy .pg-group[data-focus=true] .pg-star::after {
+  inset:-6px;
+  border-color:currentColor;
+}
+.profile-galaxy .pg-group[data-focus=true] .pg-satellite::before {
+  inset:6px;
+  background:white;
+  box-shadow:0 0 0 1px currentColor,0 0 5px currentColor;
 }
